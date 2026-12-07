@@ -1,0 +1,79 @@
+# Forge CAD
+
+A Windows CAD app that mixes **Tinkercad's** drag-and-drop shapes with **Fusion 360's** sketches, features and history timeline. It exports **real STEP files** (exact planes, cylinders, cones, spheres and tori from the OpenCascade kernel, not triangle meshes), and it can **stress test** parts and run them through a **wind tunnel**.
+
+## Run it
+
+1. Download `release/ForgeCAD.exe` from this repository.
+2. Double-click `ForgeCAD.exe`.
+3. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. (The app is not code-signed, so SmartScreen warns about it.)
+4. The first start unpacks the app into `%LOCALAPPDATA%\ForgeCAD` and loads the CAD engine (a few seconds).
+
+Needs Windows 10 or 11 with the Microsoft Edge WebView2 Runtime (already on Windows 11). If it is missing, the app offers to open Microsoft's download page.
+
+## What it does
+
+**Tinkercad side**
+- Shapes: box (with rounded edges), cylinder, sphere, half sphere, cone, torus, tube, wedge, pyramid, polygon prism
+- Solid / Hole on any body; **Group** merges solids and cuts holes
+- Click to drop shapes on the blue build plate or on top of parts; drag parts to move them; snap grid
+- Align, Drop to plate, Duplicate, arrow-key nudging
+
+**Fusion 360 side**
+- **Sketch** on the Top / Front / Right planes or on any flat face: line, rectangle, center rectangle, circle, 3-point arc, polygon, slot, construction lines; type exact sizes while drawing; edit any curve's numbers afterwards
+- **Extrude** (one side, both sides equal, two sides) and **Revolve**, as a new body or to join, cut or intersect
+- **Fillet**, **Chamfer**, **Shell**, **Scale**, **Mirror**, **Pattern** (rows, grids, circular), **Combine** (join / cut / intersect), **Hull**
+- **History timeline**: edit any step, rename, turn off, delete, or roll back; later steps rebuild
+- **Parameters**: name numbers (for example `wall = 2`) and type names or math (`wall*2 + 1`) in any size box
+- Move / rotate gizmo, view cube, orthographic view, section view, measure tool, undo / redo
+
+**Simulation**
+- **Stress test**: pick faces that are held still and faces that are pushed, set the force and material; the part is colored **green (strong) to red (weakest)**, with peak stress, safety factor, bending and weight. Linear-static finite elements on a voxel mesh with bending-accurate brick elements (a 100 x 10 x 10 mm cantilever matches beam theory to within 0.1 percent on deflection).
+- **Wind tunnel**: GPU lattice-Boltzmann air flow (D3Q19 with a turbulence model) around your part; live flow lines, pressure colors on the part (red pushing, blue suction), speed slice, and drag / lift / side forces with Cd and Cl. Good for comparing shapes; treat the numbers as estimates (roughly 20 to 30 percent).
+
+**Files**
+- **Export STEP**: selected bodies, or all visible solids. Each body becomes one closed solid with its color. The export checks for non-manifold or open edges and warns you.
+- **Import STEP** files as bodies you can keep modeling on
+- **Save / Open** projects as `.forgecad` files (full history, parameters and imported STEP data)
+- **Auto-save**: your last design comes back when you reopen the app
+
+## Mouse and keys
+
+| Action | How |
+| --- | --- |
+| Orbit | Left-drag on empty space |
+| Pan | Right-drag or middle-drag |
+| Zoom | Mouse wheel (zooms toward the cursor) |
+| Select / add to selection | Click / Shift+click |
+| Move gizmo / rotate gizmo | W / E |
+| Fit view | F |
+| Delete, duplicate, group | Del, Ctrl+D, Ctrl+G |
+| Toggle solid / hole | H |
+| Undo / redo | Ctrl+Z / Ctrl+Y |
+| Save / open | Ctrl+S / Ctrl+O |
+| Sketch tools | L line, R rectangle, C circle, A arc, P polygon, S slot, X construction |
+
+## Build from source
+
+Requirements: Node.js 18 or newer, and the .NET 8 SDK (it can build the Windows app from Linux, macOS or Windows).
+
+```sh
+npm install
+npm run build          # bundles the web app into dist/
+cd win
+dotnet build -c Release -o out   # makes out/ForgeCAD.exe with dist/ embedded
+```
+
+`npm test` runs the kernel and stress-solver checks in Node.
+
+## How it is put together
+
+- `src/kernel.js` - feature evaluation on OpenCascade through replicad (runs in a Web Worker)
+- `src/fea.js` - stress solver (voxel bricks with incompatible bending modes, preconditioned conjugate gradients)
+- `src/aero.js` - wind tunnel (WebGL2 lattice-Boltzmann)
+- `src/ui/*` - viewport (three.js), sketcher, tools, timeline, panels
+- `win/Program.cs` - the Windows host: a WebView2 window that serves the app from disk and gives it native Save dialogs
+
+## Third-party software
+
+See `NOTICES.md`.

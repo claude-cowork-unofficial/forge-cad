@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forge CAD</title>
+<style>
+/* VOICE: a working machinist's bench - calm chrome, bright parts, nothing in the way.
+   IDEA: Fusion's timeline-and-ribbon cockpit wrapped around Tinkercad's blue build plate.
+   PICTURE: the 3D viewport itself, edge to edge.
+   COLOUR and TYPE: charcoal chrome, orange accent for selection, Tinkercad blue plate; Segoe UI.
+   LAYOUT: top bar + ribbon, browser left, properties right, timeline along the bottom. */
+:root{color-scheme:light dark;
+--chrome:light-dark(#2b3036,#16191d);--ribbon:light-dark(#353b43,#1e2227);--panel:light-dark(#f3f5f8,#22262c);--panel2:light-dark(#e7ebf0,#2a2f36);
+--ink:light-dark(#1b2026,#e4e8ee);--ink2:light-dark(#56606c,#9aa4b1);--cink:#e9edf2;--cink2:#a9b3bf;--line:light-dark(#d3d9e0,#363c44);
+--accent:#f28c28;--accent2:#2f80ed;--bad:#e5484d;--good:#30a46c;--warn:#e2a336;
+--vp1:light-dark(#f6f8fb,#2a2f36);--vp2:light-dark(#d9e0e8,#15181c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--chrome);color:var(--ink);font:13px/1.4 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
+button,input,select{font:inherit;color:inherit}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#app{display:grid;grid-template-rows:40px 74px minmax(0,1fr) 58px;height:100vh}
+#top{display:flex;align-items:center;gap:10px;padding:0 10px;background:var(--chrome);color:var(--cink)}
+#logo{display:flex;align-items:center;gap:8px;font-weight:700;letter-spacing:.2px;white-space:nowrap}
+#logo svg{width:22px;height:22px}
+#docname{background:transparent;border:1px solid transparent;border-radius:4px;padding:4px 6px;width:200px;color:var(--cink)}
+#docname:hover,#docname:focus{border-color:#4a525c;outline:none;background:#20252a}
+.tabs{display:flex;gap:2px;margin-left:8px}
+.tab{background:transparent;border:0;color:var(--cink2);padding:9px 14px;border-radius:4px 4px 0 0;cursor:pointer;font-weight:600}
+.tab:hover{color:var(--cink)}
+.tab[aria-selected=true]{background:var(--ribbon);color:var(--cink)}
+.tab.sk{color:#7fb3ff}
+.spacer{flex:1}
+.tb{display:flex;gap:2px}
+.tb button{background:transparent;border:0;color:var(--cink);height:30px;min-width:30px;padding:0 8px;border-radius:4px;cursor:pointer;display:flex;align-items:center;gap:6px}
+.tb button:hover{background:#3d444d}
+.tb button:disabled{opacity:.4;cursor:default;background:transparent}
+.tb svg{width:18px;height:18px}
+#ribbon{background:var(--ribbon);display:flex;align-items:stretch;gap:0;padding:4px 6px;overflow-x:auto;color:var(--cink)}
+.grp{display:flex;flex-direction:column;border-right:1px solid #4a525c;padding:0 6px;flex:none}
+.grp:last-child{border-right:0}
+.grp .btns{display:flex;gap:2px;flex:1}
+.grp .gl{font-size:10.5px;color:var(--cink2);text-align:center;letter-spacing:.3px;padding-top:1px}
+.rb{background:transparent;border:0;color:var(--cink);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-width:50px;padding:2px 5px;border-radius:5px;cursor:pointer;font-size:11px;white-space:nowrap}
+.rb:hover{background:#465059}
+.rb[aria-pressed=true]{background:#5b4630;box-shadow:inset 0 0 0 1px var(--accent)}
+.rb svg{width:26px;height:26px}
+.rb:disabled{opacity:.35;cursor:default;background:transparent}
+.rb:focus-visible,.tab:focus-visible,.tb button:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+</style>
+<div id="app">
+<header id="top">
+  <div id="logo"><svg viewBox="0 0 24 24"><path d="M3 15h13l3-4H7z" fill="#f28c28"/><path d="M6 15v3h4v-3M13 15v3h4v-3" fill="none" stroke="#e9edf2" stroke-width="1.6"/><path d="M8 11l2-6h4l-1 6" fill="#2f80ed"/></svg>Forge CAD</div>
+  <input id="docname" value="Untitled" aria-label="Design name" spellcheck="false">
+  <nav class="tabs" role="tablist" id="tabs"></nav>
+  <div class="spacer"></div>
+  <div class="tb" id="filebar"></div>
+</header>
+<div id="ribbon" role="toolbar" aria-label="Tools"></div>
+<style>
+main{display:grid;grid-template-columns:230px minmax(0,1fr) 300px;min-height:0}
+aside{background:var(--panel);overflow:auto;min-height:0}
+#browser{border-right:1px solid var(--line)}
+#panel{border-left:1px solid var(--line)}
+.sec{border-bottom:1px solid var(--line)}
+.sec>h3{margin:0;font-size:11.5px;font-weight:700;color:var(--ink2);padding:9px 10px 5px;display:flex;align-items:center;gap:6px;text-transform:none}
+.sec>h3 button{margin-left:auto;background:none;border:0;color:var(--ink2);cursor:pointer;padding:2px 6px;border-radius:4px}
+.sec>h3 button:hover{background:var(--panel2);color:var(--ink)}
+.list{padding:0 4px 6px}
+.item{display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:5px;cursor:pointer;min-height:28px}
+.item:hover{background:var(--panel2)}
+.item.sel{background:color-mix(in srgb,var(--accent) 22%,transparent)}
+.item .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .sw{width:12px;height:12px;border-radius:3px;flex:none;border:1px solid #0003}
+.item .sw.hole{background:repeating-linear-gradient(45deg,#9aa4b1 0 2px,transparent 2px 4px)!important}
+.ib{background:none;border:0;color:var(--ink2);cursor:pointer;width:26px;height:24px;border-radius:4px;display:grid;place-items:center;flex:none}
+.ib:hover{background:var(--panel2);color:var(--ink)}
+.ib svg{width:15px;height:15px}
+.empty{color:var(--ink2);padding:4px 10px 10px;font-size:12px}
+.prm{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) auto;gap:4px;align-items:center;padding:2px 8px}
+.prm input{width:100%;padding:3px 5px;border:1px solid var(--line);border-radius:4px;background:var(--panel)}
+.prm .val{grid-column:2;font-size:11px;color:var(--ink2);margin-top:-2px}
+.prm .err{color:var(--bad)}
+#view{position:relative;background:linear-gradient(180deg,var(--vp1),var(--vp2));overflow:hidden}
+#view canvas{position:absolute;inset:0;width:100%;height:100%;display:block;outline:none}
+#hint{position:absolute;left:10px;bottom:8px;max-width:70%;padding:5px 9px;border-radius:6px;background:#1b1f24d9;color:#e9edf2;font-size:12px;pointer-events:none}
+#hint:empty{display:none}
+#vbar{position:absolute;right:12px;top:134px;display:flex;flex-direction:column;gap:4px}
+#vbar button{width:32px;height:32px;border-radius:6px;border:1px solid #0002;background:#ffffffd9;color:#1b2026;cursor:pointer;display:grid;place-items:center}
+:root[data-theme=dark] #vbar button{background:#2a2f36e6;color:#e4e8ee}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) #vbar button{background:#2a2f36e6;color:#e4e8ee}}
+#vbar button:hover{border-color:var(--accent)}
+#vbar button[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--accent)}
+#vbar svg{width:17px;height:17px}
+#dimbox{position:absolute;display:none;gap:4px;align-items:center;background:#1b1f24;color:#fff;padding:4px 6px;border-radius:6px;font-size:12px;box-shadow:0 4px 14px #0005;z-index:5}
+#dimbox input{width:90px;padding:2px 5px;border:1px solid #556;border-radius:4px;background:#2a2f36;color:#fff}
+#legend{position:absolute;left:12px;top:12px;display:none;background:#ffffffe6;color:#1b2026;border-radius:8px;padding:8px 10px;font-size:12px;box-shadow:0 2px 10px #0002;width:min(250px,60%)}
+:root[data-theme=dark] #legend{background:#22262ce6;color:#e4e8ee}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) #legend{background:#22262ce6;color:#e4e8ee}}
+#legend .bar{height:12px;border-radius:3px;margin:6px 0 2px}
+#legend .ends{display:flex;justify-content:space-between;font-variant-numeric:tabular-nums}
+#legend b{font-size:12.5px}
+</style>
+<main>
+  <aside id="browser" aria-label="Browser">
+    <div class="sec"><h3>Bodies<button id="showAll" title="Show all">Show all</button></h3><div class="list" id="bodyList"></div></div>
+    <div class="sec"><h3>Sketches</h3><div class="list" id="sketchList"></div></div>
+    <div class="sec"><h3>Parameters<button id="addParam" title="Add a named number you can use in any field">+ Add</button></h3><div id="paramList"></div></div>
+  </aside>
+  <div id="view">
+    <div id="legend"></div>
+    <div id="vbar"></div>
+    <div id="dimbox"><span id="dimlabel">Length</span><input id="diminput" inputmode="decimal" aria-label="Exact size"><span>Enter</span></div>
+    <div id="hint"></div>
+  </div>
+  <aside id="panel" aria-label="Properties"></aside>
+</main>
+<style>
+#timeline{background:var(--chrome);display:flex;align-items:center;gap:8px;padding:0 10px;color:var(--cink)}
+#timeline .ctl{display:flex;gap:2px}
+#timeline .ctl button{background:transparent;border:0;color:var(--cink);width:28px;height:28px;border-radius:4px;cursor:pointer;display:grid;place-items:center}
+#timeline .ctl button:hover{background:#3d444d}
+#timeline .ctl svg{width:15px;height:15px}
+#tl{display:flex;align-items:center;gap:3px;overflow-x:auto;flex:1;padding:6px 2px;scrollbar-width:thin}
+.chip{flex:none;width:36px;height:36px;border-radius:6px;background:#3a4149;border:1px solid #4a525c;display:grid;place-items:center;cursor:pointer;position:relative;color:#dfe5ec}
+.chip svg{width:22px;height:22px}
+.chip:hover{border-color:#8b96a3}
+.chip.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.chip.err{background:#5a2a2c;border-color:var(--bad)}
+.chip.sup{opacity:.45}
+.chip.after{opacity:.35}
+.chip.edit{background:#5b4630}
+.marker{flex:none;width:8px;height:38px;cursor:ew-resize;display:grid;place-items:center}
+.marker::before{content:"";width:3px;height:100%;background:var(--accent);border-radius:2px}
+.tlempty{color:var(--cink2);font-size:12px}
+#toast{position:fixed;left:50%;bottom:76px;transform:translateX(-50%);background:#1b1f24;color:#fff;padding:9px 14px;border-radius:8px;box-shadow:0 6px 20px #0006;display:none;z-index:50;max-width:min(560px,90vw);font-size:13px}
+#toast.bad{background:#6b1f22}
+#loading{position:fixed;inset:0;background:#16191df2;color:#e9edf2;display:grid;place-items:center;z-index:100}
+#loading .box{width:min(380px,86vw);text-align:center}
+#loading .bar{height:6px;background:#2f353c;border-radius:3px;overflow:hidden;margin-top:14px}
+#loading .bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
+#loading h1{font-size:22px;margin:0 0 4px}
+#menu{position:fixed;display:none;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px #0004;padding:4px;z-index:60;min-width:170px}
+#menu button{display:block;width:100%;text-align:left;background:none;border:0;padding:7px 10px;border-radius:5px;cursor:pointer}
+#menu button:hover{background:var(--panel2)}
+#menu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+</style>
+<footer id="timeline" aria-label="Timeline">
+  <div class="ctl" id="tlctl"></div>
+  <div id="tl"></div>
+</footer>
+</div>
+<style>
+/* properties panel */
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--panel2)}
+.ph h2{margin:0;font-size:14px;flex:1}
+.ph svg{width:20px;height:20px;color:var(--accent)}
+.pb{padding:8px 12px 12px}
+.row{display:grid;grid-template-columns:96px minmax(0,1fr);gap:8px;align-items:center;margin:6px 0}
+.row>label{color:var(--ink2);font-size:12px}
+.row input[type=text],.row select,.row input[type=number]{width:100%;padding:5px 7px;border:1px solid var(--line);border-radius:5px;background:var(--panel);min-height:30px}
+.row input.bad{border-color:var(--bad)}
+.row .unit{position:relative}
+.row .unit input{padding-right:36px}
+.row .unit span{position:absolute;right:8px;top:50%;transform:translateY(-50%);color:var(--ink2);font-size:11px;pointer-events:none}
+.trio{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+.trio input{width:100%;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:var(--panel);min-height:30px}
+.seg{display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.seg button{flex:1;background:var(--panel);border:0;border-right:1px solid var(--line);padding:5px 4px;cursor:pointer;font-size:12px;min-height:30px}
+.seg button:last-child{border-right:0}
+.seg button[aria-pressed=true]{background:var(--accent);color:#fff}
+.pick{display:flex;align-items:center;gap:6px;border:1px dashed var(--line);border-radius:6px;padding:5px 8px;min-height:32px;cursor:pointer}
+.pick.on{border-color:var(--accent);border-style:solid;background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.pick .cnt{flex:1;font-size:12px}
+.pick button{background:none;border:0;color:var(--ink2);cursor:pointer;font-size:12px}
+.chk{display:flex;align-items:center;gap:8px;margin:8px 0;cursor:pointer}
+.chk input{width:16px;height:16px;accent-color:var(--accent)}
+.acts{display:flex;gap:8px;margin-top:14px}
+.btn{flex:1;padding:7px 10px;border-radius:6px;border:1px solid var(--line);background:var(--panel);cursor:pointer;min-height:34px;font-weight:600}
+.btn:hover{border-color:var(--ink2)}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.pri:hover{filter:brightness(1.08)}
+.btn:disabled{opacity:.5;cursor:default}
+.note{font-size:12px;color:var(--ink2);margin:8px 0}
+.note.bad{color:var(--bad)}
+.stats{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 10px;margin:8px 0;font-variant-numeric:tabular-nums}
+.stats div:nth-child(odd){color:var(--ink2)}
+.stats div:nth-child(even){text-align:right;font-weight:600;white-space:nowrap}
+.big{font-size:26px;font-weight:700;line-height:1.1;margin:6px 0 2px;font-variant-numeric:tabular-nums}
+.prog{height:6px;background:var(--panel2);border-radius:3px;overflow:hidden;margin:8px 0}
+.prog i{display:block;height:100%;width:0;background:var(--accent)}
+.load{border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin:8px 0}
+.load .lh{display:flex;align-items:center;justify-content:space-between;font-weight:600;font-size:12px}
+.colors{display:flex;flex-wrap:wrap;gap:5px}
+.colors button{width:24px;height:24px;border-radius:5px;border:2px solid transparent;cursor:pointer}
+.colors button[aria-pressed=true]{border-color:var(--ink)}
+.hr{border-top:1px solid var(--line);margin:12px 0 4px}
+h4{margin:12px 0 4px;font-size:12px;color:var(--ink2)}
+@media (max-width:1000px){main{grid-template-columns:0 minmax(0,1fr) 270px}#browser{display:none}}
+</style>
+<div id="toast" role="status"></div>
+<div id="menu" role="menu"></div>
+<div id="loading"><div class="box"><h1>Forge CAD</h1><div id="loadmsg">Starting...</div><div class="bar"><i id="loadbar"></i></div></div></div>
+<input type="file" id="fileOpen" accept=".forgecad,.json" hidden>
+<input type="file" id="fileStep" accept=".step,.stp,.STEP,.STP" hidden>
+<script src="app.js"></script>
+</body>
+</html>
