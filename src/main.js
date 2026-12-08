@@ -8,6 +8,9 @@ import { T, cancelTool, startPlace, selectionPanel, commitTransform, translation
   extrudeTool, filletTool, chamferTool, shellTool, mirrorTool, patternTool, combineTool, hullTool, scaleTool, alignTool, sketchTool, measureTool, sectionTool, editFeature, dropToPlate, selectionBox } from './ui/tools.js';
 import { SK, skMove, skDown, exitSketch, setTool, deleteSelected, undoSketch, endChain, typedDim, hideDim, updateEnt, sketchObjects, redraw as skRedraw } from './ui/sketcher.js';
 import { stressTool, aeroTool } from './ui/sim.js';
+import { H, initHandles, pickHandle, hoverHandle, clearHandles } from './ui/handles.js';
+import { refreshBodyHandles } from './ui/bodyhandles.js';
+import { skUp, skHover } from './ui/sketcher.js';
 import { evalExpr } from './expr.js';
 import { buildProfiles, arcCenter } from './sketchgeom.js';
 
@@ -38,7 +41,7 @@ const TABS = {
 };
 const SKETCH_TAB = [
   ['Draw', [['line', 'Line', () => setTool('line'), 'Line (L)'], ['rect', 'Rectangle', () => setTool('rect'), 'Corner rectangle (R)'], ['crect', 'Center rect', () => setTool('crect'), 'Rectangle from its center'], ['circle', 'Circle', () => setTool('circle'), 'Circle (C)'], ['arc', 'Arc', () => setTool('arc'), '3-point arc (A)'], ['poly', 'Polygon', () => setTool('poly'), 'Polygon (P)'], ['slot', 'Slot', () => setTool('slot'), 'Slot (S)']]],
-  ['Edit', [['select', 'Select', () => setTool('select'), 'Pick a curve to edit its numbers'], ['cons', 'Construction', () => { SK.cons = !SK.cons; renderRibbon(); sketchPanel(); }, 'Draw helper lines that do not make shapes (X)'], ['undo', 'Undo', () => undoSketch(), 'Undo in sketch (Ctrl+Z)'], ['trash', 'Delete', () => deleteSelected(), 'Delete picked curve (Del)']]],
+  ['Edit', [['select', 'Select', () => setTool('select'), 'Drag points and curves with the mouse (Esc)'], ['cons', 'Construction', () => { SK.cons = !SK.cons; renderRibbon(); sketchPanel(); }, 'Draw helper lines that do not make shapes (X)'], ['undo', 'Undo', () => undoSketch(), 'Undo in sketch (Ctrl+Z)'], ['trash', 'Delete', () => deleteSelected(), 'Delete picked curve (Del)']]],
   ['Finish', [['finish', 'Finish', () => exitSketch(true), 'Finish the sketch'], ['cancel', 'Cancel', () => exitSketch(false), 'Throw away the changes']]],
 ];
 let tab = 'Create';
@@ -56,7 +59,8 @@ function renderRibbon() {
   for (const [label, btns] of groups) {
     r.append(h('div', { class: 'grp' }, h('div', { class: 'btns' }, ...btns.map(([ic, text, fn, tip]) => {
       const pressed = SK.active ? ((['line', 'rect', 'crect', 'circle', 'arc', 'poly', 'slot', 'select'].includes(ic) && SK.tool === ic) || (ic === 'cons' && SK.cons)) : (ic === 'move' && V.gizmoMode === 'translate') || (ic === 'rotate' && V.gizmoMode === 'rotate');
-      return h('button', { class: 'rb', type: 'button', title: tip, 'aria-pressed': String(!!pressed), onclick: () => { fn(); if (SK.active) { renderRibbon(); sketchPanel(); } else renderRibbon(); } }, h('span', { html: icon(ic) }), text);
+      const shape = !SK.active && KIND_NAMES[ic] ? ic : (!SK.active && ic === 'hole' ? (text === 'Box hole' ? 'box' : 'cylinder') : null);
+      return h('button', { class: 'rb', type: 'button', title: tip + (shape ? ' (click, or drag it onto the plate)' : ''), 'data-shape': shape || undefined, 'data-hole': ic === 'hole' && shape ? '1' : undefined, 'aria-pressed': String(!!pressed), onclick: () => { fn(); if (SK.active) { renderRibbon(); sketchPanel(); } else renderRibbon(); } }, h('span', { html: icon(ic) }), text);
     })), h('div', { class: 'gl', text: label })));
   }
 }
@@ -284,7 +288,7 @@ function entEditor(i) {
 function sketchPanel() {
   if (!SK.active) return;
   const names = { line: 'Line', rect: 'Rectangle', crect: 'Center rectangle', circle: 'Circle', arc: 'Arc', poly: 'Polygon', slot: 'Slot', select: 'Select' };
-  const tips = { line: 'Click to place points; click the first point to close. Type a length and press Enter. Right-click or Esc ends the line.', rect: 'Click two corners, or click one and type width, height then Enter.', crect: 'Click the center, then a corner (or type width, height).', circle: 'Click the center, then the edge (or type the diameter).', arc: 'Click the start, the end, then a point the arc passes through.', poly: 'Click the center, then a corner (or type the diameter).', slot: 'Click one end, the other end, then set the width.', select: 'Click a curve to change its numbers.' };
+  const tips = { line: 'Click to place points; click the first point to close. Type a length and press Enter. Right-click or Esc ends the line.', rect: 'Click two corners, or click one and type width, height then Enter.', crect: 'Click the center, then a corner (or type width, height).', circle: 'Click the center, then the edge (or type the diameter).', arc: 'Click the start, the end, then a point the arc passes through.', poly: 'Click the center, then a corner (or type the diameter).', slot: 'Click one end, the other end, then set the width.', select: 'Drag the orange dots to reshape a curve, or drag a curve to move it. Click a curve to see its numbers.' };
   const nprof = buildProfiles(SK.ents).profiles.length;
   panel('sketch', 'Sketch: ' + names[SK.tool],
     note(tips[SK.tool]),
@@ -304,7 +308,7 @@ function refreshPanel() {
   if (A.selFeature) { const f = featureById(A.selFeature); if (f) { featurePanel(f); return; } A.selFeature = null; }
   selectionPanel();
 }
-on('panel', () => { refreshPanel(); renderTimeline(); hint(); });
+on('panel', () => { refreshPanel(); renderTimeline(); hint(); updateGizmo(); });
 on('tool', () => { hint(); updateGizmo(); });
 on('select', () => { styleBodies(); renderBrowser(); renderTimeline(); refreshPanel(); updateGizmo(); hint(); });
 on('undo', () => renderFileBar());
@@ -345,6 +349,7 @@ function setGizmo(mode) {
   updateGizmo(); renderRibbon();
 }
 function updateGizmo() {
+  refreshBodyHandles(!SK.active && !T.active && !V.gizmoMode);
   const g = V.gizmo;
   const ids = [...A.sel].filter((id) => A.bodyById.has(id));
   if (!ids.length || !V.gizmoMode || SK.active || T.active) { g.detach(); V.dirty = true; return; }
@@ -388,7 +393,11 @@ function viewInput() {
     if (dir) { if (dir !== 'none') lookFrom(dir); ev.stopImmediatePropagation(); return; }
     if (V.gizmo.axis !== null && V.gizmo.object) return;
     down = { x: ev.clientX, y: ev.clientY, button: ev.button, moved: false };
-    if (SK.active) { if (ev.button === 0) { skDown(ev); } else if (ev.button === 2) down.sketchRight = true; return; }
+    if (ev.button === 0 && !SK.active) {
+      const hItem = pickHandle(ev);
+      if (hItem) { V.controls.enabled = false; H.drag = hItem; down.handle = true; hItem.start(ev); ev.stopImmediatePropagation(); return; }
+    }
+    if (SK.active) { if (ev.button === 0) { if (skDown(ev)) { V.controls.enabled = false; down.skDrag = true; } } else if (ev.button === 2) down.sketchRight = true; return; }
     if (T.active) return;
     if (ev.button !== 0) return;
     const hit = pickBody(ev);
@@ -401,12 +410,14 @@ function viewInput() {
   }, { capture: true });
   cv.addEventListener('pointermove', (ev) => {
     if (down && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 4) down.moved = true;
+    if (H.drag) { H.drag.move(ev); return; }
     if (SK.active) { skMove(ev); return; }
     if (down && down.hit && down.moved && !down.noDrag && !T.active) {
       if (!drag) {
         const ids = [...A.sel].filter((id) => A.bodyById.has(id));
         drag = { ids, z: down.hit.point.z, p0: down.hit.point.clone() };
         V.gizmo.detach();
+        clearHandles();
       }
       const p = planeHit(ev, new THREE.Plane(new THREE.Vector3(0, 0, 1), -drag.z));
       if (p) {
@@ -416,11 +427,13 @@ function viewInput() {
         d.z = 0;
         drag.d = d;
         for (const id of drag.ids) { const v = visOf(id); if (v) { v.group.matrixAutoUpdate = true; v.group.position.copy(d); } }
-        $('#hint').textContent = 'Moving ' + fmt(d.x, 2) + ', ' + fmt(d.y, 2) + ' mm';
+        $('#hint').textContent = 'Moving ' + fmt(d.x, 2) + ', ' + fmt(d.y, 2) + ' mm. Drop on the bin to delete.';
+        showTrash(true, overTrash(ev));
         V.dirty = true;
       }
       return;
     }
+    if (!down && hoverHandle(ev)) return;
     if (T.active && T.active.hover && !down) T.active.hover(ev);
   });
   const up = (ev) => {
@@ -428,8 +441,16 @@ function viewInput() {
     if (!down) return;
     const d0 = down;
     down = null;
-    if (drag) { const dd = drag; drag = null; hint(); if (dd.d && dd.d.lengthSq() > 0) commitTransform(dd.ids, translationMatrix([dd.d.x, dd.d.y, 0])); else { syncBodies(); } return; }
-    if (SK.active) { if (d0.sketchRight && !d0.moved) endChain(); return; }
+    if (H.drag) { const it = H.drag; H.drag = null; it.end(ev); return; }
+    if (drag) {
+      const dd = drag; drag = null; hint();
+      const bin = overTrash(ev);
+      showTrash(false);
+      if (bin) { syncBodies(); deleteSelection(); return; }
+      if (dd.d && dd.d.lengthSq() > 0) commitTransform(dd.ids, translationMatrix([dd.d.x, dd.d.y, 0])); else { syncBodies(); }
+      return;
+    }
+    if (SK.active) { if (d0.skDrag) { skUp(ev); return; } if (d0.sketchRight && !d0.moved) endChain(); return; }
     if (d0.moved) return;
     if (T.active && T.active.click && d0.button === 0) { T.active.click(ev); return; }
     if (T.active) return;
@@ -443,6 +464,41 @@ function viewInput() {
     if (T.active) return;
     const hit = pickBody(ev);
     if (hit) { const b = A.bodyById.get(hit.id); const f = b && featureById(b.src || hit.id); if (f && f.type !== 'prim') { A.selFeature = f.id; emit('select'); } }
+  });
+}
+
+function showTrash(on, hot) {
+  const t = $('#trash');
+  t.style.display = on ? 'flex' : 'none';
+  t.classList.toggle('hot', !!hot);
+}
+function overTrash(ev) {
+  const r = $('#trash').getBoundingClientRect();
+  if (!r.width) { const v = V.container.getBoundingClientRect(); return ev.clientX > v.right - 150 && ev.clientY > v.bottom - 110; }
+  return ev.clientX >= r.left - 10 && ev.clientX <= r.right + 10 && ev.clientY >= r.top - 10 && ev.clientY <= r.bottom + 10;
+}
+// drag a shape button from the ribbon or the Shapes panel straight onto the plate
+function panelDrag() {
+  let pending = null;
+  document.addEventListener('pointerdown', (e) => {
+    const b = e.target.closest && e.target.closest('[data-shape]');
+    if (!b || e.button !== 0) return;
+    pending = { kind: b.dataset.shape, hole: b.dataset.hole === '1', x: e.clientX, y: e.clientY, started: false };
+  }, true);
+  addEventListener('pointermove', (e) => {
+    if (!pending) return;
+    if (!pending.started && Math.hypot(e.clientX - pending.x, e.clientY - pending.y) > 6) { pending.started = true; startPlace(pending.kind, pending.hole); V.canvas.style.cursor = 'copy'; }
+    if (pending.started && T.active && T.active.kind === 'place') T.active.hover(e);
+  });
+  addEventListener('pointerup', (e) => {
+    const p = pending; pending = null;
+    if (!p || !p.started) return;
+    V.canvas.style.cursor = '';
+    const r = V.canvas.getBoundingClientRect();
+    const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    if (inside && T.active && T.active.kind === 'place') T.active.click(e); else cancelTool();
+    // swallow the click that follows so the button does not start a second placement
+    addEventListener('click', (c) => { c.stopPropagation(); c.preventDefault(); }, { capture: true, once: true });
   });
 }
 
@@ -513,6 +569,8 @@ function renderVbar() {
 // ---------------- boot ----------------
 async function boot() {
   initView($('#view'));
+  initHandles();
+  panelDrag();
   renderTabs(); renderRibbon(); renderFileBar(); renderBrowser(); renderTimeline(); renderVbar();
   viewInput(); keys();
   shapesPanelSafe();
@@ -531,6 +589,6 @@ async function boot() {
   hint();
 }
 function shapesPanelSafe() { try { refreshPanel(); } catch (e) { console.error(e); } }
-window.__forge = { A, V, T, SK, emit, geoOf, toScreen };
+window.__forge = { A, V, T, SK, H, emit, geoOf, toScreen };
 boot();
 void [deleteFeature, featureById, skRedraw, clearGroup];

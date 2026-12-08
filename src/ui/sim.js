@@ -1,7 +1,8 @@
 // Simulation panels: stress test (FEA) and wind tunnel (GPU lattice-Boltzmann).
 import { A, bodyName, on, emit } from './app.js';
 import { V, THREE, pickBody, geoOf, faceMesh, clearGroup, marker, arrow, setBodyColors, styleBodies, fatLines } from './view.js';
-import { h, panel, num, sel, seg, check, actions, note, fmt, toast, $ } from './dom.js';
+import { h, panel, num, sel, seg, check, actions, note, fmt, toast, $, showMenu } from './dom.js';
+import { arrowHandle, addHandles, clearHandles } from './handles.js';
 import { T, cancelTool } from './tools.js';
 import { WindTunnel } from '../aero.js';
 import { subdivide } from '../subdiv.js';
@@ -50,8 +51,8 @@ export function stressTool() {
   const id = [...A.sel].find((x) => solid.some((b) => b.id === x)) || (solid.length === 1 ? solid[0].id : null);
   if (!id) { toast(solid.length ? 'Select the part to test first.' : 'Make a part first.', true); return; }
   const m0 = MATERIALS[0];
-  const st = { body: id, serial: A.bodyById.get(id).serial, mat: m0[0], E: m0[2], nu: m0[3], strength: m0[4], rho: m0[5], fixed: [], loads: [{ faces: [], force: 50, dir: 'push' }], target: 'fixed', gravity: false, quality: 'normal', running: false, result: null, scale: 'relative', bend: 'off', progress: 0, stage: '' };
-  const tool = { kind: 'stress', st, hint: 'Pick faces: first the ones held still (Fixed), then the ones pushed (Load).' };
+  const st = { body: id, serial: A.bodyById.get(id).serial, mat: m0[0], E: m0[2], nu: m0[3], strength: m0[4], rho: m0[5], fixed: [], loads: [], target: 'fixed', gravity: false, quality: 'normal', running: false, result: null, scale: 'relative', bend: 'off', progress: 0, stage: '' };
+  const tool = { kind: 'stress', st, hint: 'Click a face to hold it still or push on it. Drag the round knob on a load arrow to change the force.' };
   V.ghostOthers = true;
   styleBodies();
   const g = () => geoOf(st.body);
@@ -62,16 +63,28 @@ export function stressTool() {
     const diag = Math.hypot(...[0, 1, 2].map((k) => A.bodyById.get(st.body).bbox[1][k] - A.bodyById.get(st.body).bbox[0][k]));
     const op = st.result ? 0.16 : 1;
     for (const fi of st.fixed) { const m = faceMesh(st.body, fi, 0x2f80ed, 0.6 * op); if (m) V.hl.add(m); }
+    clearHandles('stress');
+    const k = diag * 0.15 / 50;
+    const hs = [];
     st.loads.forEach((L, li) => {
       for (const fi of L.faces) {
-        const m = faceMesh(st.body, fi, 0xf28c28, (li === st.target ? 0.65 : 0.45) * op); if (m) V.hl.add(m);
+        const m = faceMesh(st.body, fi, 0xf28c28, 0.55 * op); if (m) V.hl.add(m);
         const f = geo.faces[fi];
         const d = loadDir(L, f.n);
-        const len = diag * 0.18;
-        const from = [f.c[0] - d[0] * len, f.c[1] - d[1] * len, f.c[2] - d[2] * len];
-        V.hl.add(arrow(from, d, len, 0xe5484d));
+        const cone = diag * 0.035;
+        V.hl.add(arrow([f.c[0] - d[0] * cone, f.c[1] - d[1] * cone, f.c[2] - d[2] * cone], d, cone, 0xe5484d));
+        if (L.faces[0] !== fi) continue;
+        const a = arrowHandle({
+          origin: f.c, dir: d.map((v) => -v), len: Math.max(0.1, Number(L.force) || 0) * k, color: 0xe5484d, min: 0.1 * k, snap: k, headShape: 'sphere',
+          label: (len) => 'Load ' + (li + 1) + ': ' + fmt(len / k, 0) + ' N',
+          onMove: (len) => { L.force = Math.round(len / k); if (st.result) { st.result = null; applyColors(); } },
+          onEnd: () => { render(); drawBC(); },
+        });
+        a.tag = 'stress';
+        hs.push(a);
       }
     });
+    if (hs.length) addHandles(hs);
     if (st.result && st.showMax !== false) V.hl.add(marker(st.result.maxAt, 0xe5484d, Math.max(0.5, diag * 0.012)));
     V.dirty = true;
   };
@@ -97,7 +110,7 @@ export function stressTool() {
   const run = () => {
     const geo = g();
     if (!geo) return;
-    if (!st.fixed.length) { toast('Click at least one face as Fixed (held still).', true); return; }
+    if (!st.fixed.length) { toast('Click a face and choose Hold still, so the part is held somewhere.', true); return; }
     const tris = (fi) => { const f = geo.faces[fi]; const out = new Float32Array(f.count * 3); for (let t = 0; t < f.count; t++) { const i = geo.triangles[f.start + t]; out[3 * t] = geo.vertices[3 * i]; out[3 * t + 1] = geo.vertices[3 * i + 1]; out[3 * t + 2] = geo.vertices[3 * i + 2]; } return out; };
     const bcs = [];
     for (const fi of st.fixed) bcs.push({ kind: 'fixed', tris: tris(fi) });
@@ -107,7 +120,7 @@ export function stressTool() {
       const area = L.faces.reduce((s, fi) => s + geo.faces[fi].area, 0) || 1;
       for (const fi of L.faces) { const d = loadDir(L, geo.faces[fi].n); const F = Number(L.force) * geo.faces[fi].area / area; bcs.push({ kind: 'load', tris: tris(fi), vec: d.map((v) => v * F) }); }
     }
-    if (!bcs.some((b) => b.kind === 'load') && !st.gravity) { toast('Add a load: click faces for Load 1 and set a force, or turn on gravity.', true); return; }
+    if (!bcs.some((b) => b.kind === 'load') && !st.gravity) { toast('Add a load: click a face and choose Push, Pull or Press down (or turn on gravity).', true); return; }
     if (feaWorker) feaWorker.terminate();
     feaWorker = new Worker(new URL('fea.js', new URL('.', location.href)));
     st.running = true; st.progress = 0; st.stage = 'Starting'; st.result = null;
@@ -135,16 +148,16 @@ export function stressTool() {
     const sf = r ? st.strength / (r.maxVM || 1e-9) : 0;
     const verdict = !r ? '' : sf < 1 ? 'Likely to break' : sf < 2 ? 'Marginal: add material or reduce the load' : 'Should hold';
     const verdictColor = !r ? '' : sf < 1 ? 'var(--bad)' : sf < 2 ? 'var(--warn)' : 'var(--good)';
-    const targetBtn = (key, label, count) => h('button', { type: 'button', class: 'btn', style: st.target === key ? { borderColor: key === 'fixed' ? '#2f80ed' : '#f28c28', boxShadow: 'inset 0 0 0 1px ' + (key === 'fixed' ? '#2f80ed' : '#f28c28') } : {}, onclick: () => { st.target = key; render(); drawBC(); } }, label + ' (' + count + ')');
+    const dirOpts = [['push', 'Push into face'], ['pull', 'Pull away from face'], ['-Z', 'Down (-Z)'], ['+Z', 'Up (+Z)'], ['-X', '-X'], ['+X', '+X'], ['-Y', '-Y'], ['+Y', '+Y']];
     panel('stress', 'Stress test',
-      note('Part: ' + bodyName(st.body) + '. Click faces in the view to add them to the highlighted list.'),
-      h('div', { class: 'acts', style: { marginTop: '4px' } }, targetBtn('fixed', 'Fixed', st.fixed.length), ...st.loads.map((L, i) => targetBtn(i, 'Load ' + (i + 1), L.faces.length))),
+      note('Part: ' + bodyName(st.body) + '. Click any face of it to hold it still or put a load on it.'),
+      h('div', { class: 'load' }, h('div', { class: 'lh' }, h('span', { style: { color: '#2f80ed' } }, 'Held still: ' + st.fixed.length + ' face' + (st.fixed.length === 1 ? '' : 's')),
+        st.fixed.length ? h('button', { class: 'btn', type: 'button', style: { flex: 'none', minHeight: '26px', padding: '2px 10px' }, onclick: () => { st.fixed = []; st.result = null; applyColors(); render(); drawBC(); } }, 'Clear') : null)),
       ...st.loads.map((L, i) => h('div', { class: 'load' },
-        h('div', { class: 'lh' }, 'Load ' + (i + 1), st.loads.length > 1 ? h('button', { class: 'ib', type: 'button', title: 'Remove', onclick: () => { st.loads.splice(i, 1); if (st.target === i || st.target >= st.loads.length) st.target = 'fixed'; render(); drawBC(); }, html: '&times;' }) : null),
+        h('div', { class: 'lh' }, h('span', { style: { color: '#e5484d' } }, 'Load ' + (i + 1) + ': ' + fmt(Number(L.force) || 0, 0) + ' N'), h('button', { class: 'ib', type: 'button', title: 'Remove this load', onclick: () => { st.loads.splice(i, 1); st.result = null; applyColors(); render(); drawBC(); }, html: '&times;' })),
         num('Force', L.force, (v) => { L.force = typeof v === 'number' ? v : Number(A.params[v]) || 0; drawBC(); }, 'N'),
-        sel('Direction', [['push', 'Push into face'], ['pull', 'Pull away from face'], ['-Z', 'Down (-Z)'], ['+Z', 'Up (+Z)'], ['-X', '-X'], ['+X', '+X'], ['-Y', '-Y'], ['+Y', '+Y']], L.dir, (v) => { L.dir = v; drawBC(); }),
-        note('Tip: 10 N is about the weight of 1 kg.'))),
-      h('div', { class: 'acts', style: { marginTop: '0' } }, h('button', { class: 'btn', type: 'button', onclick: () => { st.loads.push({ faces: [], force: 50, dir: 'push' }); st.target = st.loads.length - 1; render(); } }, '+ Add another load')),
+        sel('Direction', dirOpts, L.dir, (v) => { L.dir = v; drawBC(); }))),
+      st.loads.length ? note('Drag the round knob on a red arrow to change its force. 10 N is about the weight of 1 kg.') : null,
       check('Include the part\'s own weight (gravity)', st.gravity, (v) => { st.gravity = v; }),
       sel('Material', MATERIALS.map((m) => [m[0], m[1]]), st.mat, (v) => { const m = MATERIALS.find((x) => x[0] === v); Object.assign(st, { mat: v, E: m[2], nu: m[3], strength: m[4], rho: m[5] }); render(); if (st.result) applyColors(); }),
       st.mat === 'custom' ? num('Stiffness (E)', st.E, (v) => { st.E = Number(v) || st.E; }, 'MPa') : null,
@@ -173,29 +186,32 @@ export function stressTool() {
     if (st.running) return;
     const hit = pickBody(ev, { only: [st.body] });
     if (!hit || hit.face < 0) return;
-    const list = st.target === 'fixed' ? st.fixed : st.loads[st.target].faces;
-    const i = list.indexOf(hit.face);
-    if (i >= 0) list.splice(i, 1); else {
-      list.push(hit.face);
-      // a face cannot be both fixed and loaded
-      if (st.target === 'fixed') st.loads.forEach((L) => { const k = L.faces.indexOf(hit.face); if (k >= 0) L.faces.splice(k, 1); });
-      else { const k = st.fixed.indexOf(hit.face); if (k >= 0) st.fixed.splice(k, 1); }
-    }
-    if (st.result) { st.result = null; applyColors(); }
-    drawBC(); render();
+    const fi = hit.face;
+    const clear = () => { const k = st.fixed.indexOf(fi); if (k >= 0) st.fixed.splice(k, 1); st.loads = st.loads.filter((L) => !L.faces.includes(fi)); };
+    const done = () => { st.result = null; applyColors(); drawBC(); render(); };
+    const isFixed = st.fixed.includes(fi), li = st.loads.findIndex((L) => L.faces.includes(fi));
+    const items = [
+      { label: 'Hold still here (fixed)', fn: () => { clear(); st.fixed.push(fi); done(); } },
+      { label: 'Push on this face', fn: () => { clear(); st.loads.push({ faces: [fi], force: 50, dir: 'push' }); done(); } },
+      { label: 'Pull on this face', fn: () => { clear(); st.loads.push({ faces: [fi], force: 50, dir: 'pull' }); done(); } },
+      { label: 'Press down here (-Z)', fn: () => { clear(); st.loads.push({ faces: [fi], force: 50, dir: '-Z' }); done(); } },
+    ];
+    if (st.loads.length && li < 0) items.push({ label: 'Add to Load ' + st.loads.length, fn: () => { clear(); st.loads[st.loads.length - 1].faces.push(fi); done(); } });
+    if (isFixed || li >= 0) items.push('-', { label: isFixed ? 'Stop holding this face' : 'Remove this load', fn: () => { clear(); done(); } });
+    showMenu(ev.clientX, ev.clientY, items);
   };
   tool.hover = (ev) => {
     clearGroup(V.overlay);
     const hit = pickBody(ev, { only: [st.body] });
-    if (hit && hit.face >= 0) { const m = faceMesh(st.body, hit.face, st.target === 'fixed' ? 0x2f80ed : 0xf28c28, 0.3); if (m) V.overlay.add(m); }
+    if (hit && hit.face >= 0) { const m = faceMesh(st.body, hit.face, 0xf28c28, 0.3); if (m) V.overlay.add(m); }
     V.dirty = true;
   };
   tool.onRebuilt = () => {
     const b = A.bodyById.get(st.body);
     if (!b) { cancelTool(); return; }
-    if (b.serial !== st.serial) { st.serial = b.serial; st.fixed = []; st.loads.forEach((L) => { L.faces = []; }); st.result = null; applyColors(); render(); drawBC(); toast('The part changed, so pick the faces again.'); }
+    if (b.serial !== st.serial) { st.serial = b.serial; st.fixed = []; st.loads = []; st.result = null; applyColors(); render(); drawBC(); toast('The part changed, so pick the faces again.'); }
   };
-  tool.cleanup = () => { if (feaWorker) { feaWorker.terminate(); feaWorker = null; } setBodyColors(st.body, null); legend(null); clearGroup(V.hl); V.ghostOthers = false; styleBodies(); };
+  tool.cleanup = () => { clearHandles('stress'); if (feaWorker) { feaWorker.terminate(); feaWorker = null; } setBodyColors(st.body, null); legend(null); clearGroup(V.hl); V.ghostOthers = false; styleBodies(); };
   cancelTool(true);
   T.active = tool;
   emit('tool');
@@ -209,10 +225,10 @@ export function aeroTool() {
   let ids = [...A.sel].filter((x) => solid.some((b) => b.id === x));
   if (!ids.length) ids = solid.map((b) => b.id);
   if (!ids.length) { toast('Make a part first.', true); return; }
-  const st = { ids, wind: '+X', speed: 10, quality: 'normal', running: false, flow: true, surface: true, slice: 'off', info: null, forces: null, frame: 0, stepsPerFrame: 8, error: null };
+  const st = { ids, ground: true, wind: '+X', speed: 10, quality: 'normal', running: false, flow: true, surface: true, slice: 'off', info: null, forces: null, frame: 0, stepsPerFrame: 8, error: null };
   const tool = { kind: 'aero', st, hint: 'Air flows along the arrow. Colors on the part: red = air pushing hard, blue = suction.' };
   let particles = null, sliceMesh = null, arrowObj = null;
-  const P = { n: 1600, trail: 14, pos: null, hist: null, age: null };
+  const P = { n: 1300, trail: 10, pos: null, hist: null, age: null };
 
   const mergedMesh = () => {
     let nv = 0, nt = 0;
@@ -227,7 +243,20 @@ export function aeroTool() {
     try {
       if (!tunnel) tunnel = new WindTunnel();
       const { Vv, Tt } = mergedMesh();
-      st.info = tunnel.setup(Vv, Tt, { wind: st.wind, quality: st.quality, speed: st.speed });
+      let zmin = Infinity;
+      for (let i = 2; i < Vv.length; i += 3) zmin = Math.min(zmin, Vv[i]);
+      const onPlate = Math.abs(zmin) < 0.6 && st.ground && (st.wind[1] !== 'Z');
+      let V2 = Vv, T2 = Tt;
+      if (onPlate) {
+        // the ground acts like a mirror: add the part's reflection below the plate
+        const n = Vv.length / 3;
+        V2 = new Float32Array(Vv.length * 2); V2.set(Vv);
+        for (let i = 0; i < n; i++) { V2[3 * (n + i)] = Vv[3 * i]; V2[3 * (n + i) + 1] = Vv[3 * i + 1]; V2[3 * (n + i) + 2] = 2 * zmin - Vv[3 * i + 2]; }
+        T2 = new Uint32Array(Tt.length * 2); T2.set(Tt);
+        for (let i = 0; i < Tt.length; i += 3) { T2[Tt.length + i] = Tt[i] + n; T2[Tt.length + i + 1] = Tt[i + 2] + n; T2[Tt.length + i + 2] = Tt[i + 1] + n; }
+      }
+      st.info = tunnel.setup(V2, T2, { wind: st.wind, quality: st.quality, speed: st.speed, mirrorZ: onPlate ? zmin : null });
+      st.ground0 = onPlate ? zmin : null;
       st.error = null;
       resetParticles();
       st.forces = null;
@@ -238,8 +267,10 @@ export function aeroTool() {
     if (arrowObj) V.overlay.remove(arrowObj);
     const t = tunnel;
     const N = t.N;
-    const from = t.toWorld([1, N[1] / 2, N[2] * 0.86]);
-    arrowObj = arrow(from, t.ex, N[0] * t.dx * 0.18, 0x2f80ed);
+    let zc = N[2] / 2;
+    if (isFinite(t.zCut)) zc = t.zCut + (N[2] - t.zCut) * 0.3;
+    const from = t.toWorld([1.5, N[1] / 2, zc]);
+    arrowObj = arrow(from, t.ex, N[0] * t.dx * 0.09, 0x2f80ed);
     V.overlay.add(arrowObj);
   };
   const resetParticles = () => {
@@ -247,9 +278,9 @@ export function aeroTool() {
     P.pos = new Float32Array(P.n * 3); P.hist = new Float32Array(P.n * P.trail * 3); P.age = new Float32Array(P.n);
     // seed region: body cross-section bounds in lattice
     let y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-    for (let z = 0; z < t.N[2]; z++) for (let y = 0; y < t.N[1]; y++) for (let x = 0; x < t.N[0]; x++) if (t.occ[x + t.N[0] * (y + t.N[1] * z)]) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+    for (let z = 0; z < t.N[2]; z++) for (let y = 0; y < t.N[1]; y++) for (let x = 0; x < t.N[0]; x++) if (t.occ[x + t.N[0] * (y + t.N[1] * z)] && z + 0.5 > t.zCut) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
     const my = (y1 - y0) * 0.35 + 2, mz = (z1 - z0) * 0.35 + 2;
-    P.box = [Math.max(1, y0 - my), Math.min(t.N[1] - 1, y1 + 1 + my), Math.max(1, z0 - mz), Math.min(t.N[2] - 1, z1 + 1 + mz)];
+    P.box = [Math.max(1, y0 - my), Math.min(t.N[1] - 1, y1 + 1 + my), Math.max(isFinite(t.zCut) ? t.zCut + 0.3 : 1, z0 - mz), Math.min(t.N[2] - 1, z1 + 1 + mz)];
     for (let i = 0; i < P.n; i++) spawn(i, Math.random() * t.N[0] * 0.9);
     if (particles) { V.overlay.remove(particles); particles.geometry.dispose(); }
     const geo = new THREE.BufferGeometry();
@@ -280,7 +311,7 @@ export function aeroTool() {
       p[0] += sample[1] * kv; p[1] += sample[2] * kv; p[2] += sample[3] * kv;
       P.age[i]++;
       const xi = Math.floor(p[0]), yi = Math.floor(p[1]), zi = Math.floor(p[2]);
-      if (p[0] >= t.N[0] - 1 || p[0] < 0 || p[1] < 0 || p[2] < 0 || p[1] >= t.N[1] || p[2] >= t.N[2] || t.isSolid(xi, yi, zi) || P.age[i] > 900 || (Math.abs(sample[1]) + Math.abs(sample[2]) + Math.abs(sample[3]) < 1e-5 && P.age[i] > 60)) { spawn(i); continue; }
+      if (p[0] >= t.N[0] - 1 || p[0] < 0 || p[1] < 0 || p[2] < 0 || p[2] < t.zCut || p[1] >= t.N[1] || p[2] >= t.N[2] || t.isSolid(xi, yi, zi) || P.age[i] > 420 || (Math.abs(sample[1]) + Math.abs(sample[2]) + Math.abs(sample[3]) < 1e-5 && P.age[i] > 60)) { spawn(i); continue; }
       P.pos.set(p, 3 * i);
       // shift trail
       const base = i * P.trail * 3;
@@ -315,9 +346,9 @@ export function aeroTool() {
       const cols = new Float32Array(n * 3);
       const N = dm.N, VV = dm.V;
       for (let i = 0; i < n; i++) {
-        const w = [VV[3 * i] + N[3 * i] * t.dx * 1.2, VV[3 * i + 1] + N[3 * i + 1] * t.dx * 1.2, VV[3 * i + 2] + N[3 * i + 2] * t.dx * 1.2];
-        t.sample(t.toLattice(w), sample);
-        const cp = t.cp(sample[0]);
+        const w = [VV[3 * i] + N[3 * i] * t.dx * 0.7, VV[3 * i + 1] + N[3 * i + 1] * t.dx * 0.7, VV[3 * i + 2] + N[3 * i + 2] * t.dx * 0.7];
+        const rho = t.sampleRho(t.toLattice(w));
+        const cp = rho == null ? 0 : t.cp(rho);
         ramp(PRESS_STOPS, (cp + 1.2) / 2.2, c);
         cols[3 * i] = c[0]; cols[3 * i + 1] = c[1]; cols[3 * i + 2] = c[2];
       }
@@ -330,12 +361,13 @@ export function aeroTool() {
     if (st.slice === 'off') return;
     const N = t.N;
     const vert = st.slice === 'vertical';
-    const W = N[0], H = vert ? N[2] : N[1];
+    const zs = vert && isFinite(t.zCut) ? Math.max(0, Math.round(t.zCut)) : 0;
+    const W = N[0], H = vert ? N[2] - zs : N[1];
     const data = new Uint8Array(W * H * 4);
     const c = [0, 0, 0];
     const fix = vert ? Math.floor(N[1] / 2) : Math.floor((P.box[2] + P.box[3]) / 2);
     for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
-      const x = i, y = vert ? fix : j, z = vert ? j : fix;
+      const x = i, y = vert ? fix : j, z = vert ? j + zs : fix;
       const o = (j * W + i) * 4;
       if (t.isSolid(x, y, z)) { data[o] = 60; data[o + 1] = 64; data[o + 2] = 70; data[o + 3] = 255; continue; }
       const p = t._idx(x, y, z);
@@ -347,8 +379,8 @@ export function aeroTool() {
     const tex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat);
     tex.needsUpdate = true; tex.magFilter = THREE.LinearFilter; tex.colorSpace = THREE.SRGBColorSpace;
     const geo = new THREE.BufferGeometry();
-    const c0 = vert ? [0, fix + 0.5, 0] : [0, 0, fix + 0.5];
-    const ax = [N[0], 0, 0], ay = vert ? [0, 0, N[2]] : [0, N[1], 0];
+    const c0 = vert ? [0, fix + 0.5, zs] : [0, 0, fix + 0.5];
+    const ax = [N[0], 0, 0], ay = vert ? [0, 0, N[2] - zs] : [0, N[1], 0];
     const corners = [c0, [c0[0] + ax[0], c0[1] + ax[1], c0[2] + ax[2]], [c0[0] + ax[0] + ay[0], c0[1] + ax[1] + ay[1], c0[2] + ax[2] + ay[2]], [c0[0] + ay[0], c0[1] + ay[1], c0[2] + ay[2]]].map((q) => t.toWorld(q));
     geo.setAttribute('position', new THREE.Float32BufferAttribute(corners.flat(), 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
@@ -385,16 +417,18 @@ export function aeroTool() {
     const f = st.forces;
     const lift = f.lift;
     box.innerHTML = '';
+    const ok = f.settled;
+    const v = (x, d = 3) => (ok ? fmt(x, d) : '-');
     box.append(
-      h('div', { class: 'big', text: fmt(Math.abs(f.drag), 3) + ' N drag' }),
-      h('div', { class: 'note', style: { marginTop: 0 }, text: f.settled ? 'Steady average' : 'Settling... ' + Math.round(f.progress * 100) + '%' }),
+      h('div', { class: 'big', text: ok ? fmt(Math.abs(f.drag), 3) + ' N drag' : 'Measuring...' }),
+      h('div', { class: 'note', style: { marginTop: 0 }, text: ok ? 'Steady average (keeps refining while it runs)' : 'Letting the air settle: ' + Math.round(f.progress * 100) + '%' }),
       h('div', { class: 'prog' }, h('i', { style: { width: (f.progress * 100) + '%' } })),
       h('div', { class: 'stats' },
-        h('div', { text: lift >= 0 ? 'Lift (up)' : 'Downforce' }), h('div', { text: fmt(Math.abs(lift), 3) + ' N' }),
-        h('div', { text: 'Side force' }), h('div', { text: fmt(f.side, 3) + ' N' }),
-        h('div', { text: 'Drag coefficient (Cd)' }), h('div', { text: fmt(f.cd, 3) }),
-        h('div', { text: 'Lift coefficient (Cl)' }), h('div', { text: fmt(f.cl, 3) }),
-        h('div', { text: 'Frontal area' }), h('div', { text: fmt(f.areaMM2 / 100, 2) + ' cm²' }),
+        h('div', { text: !ok || lift >= 0 ? 'Lift (up)' : 'Downforce' }), h('div', { text: ok ? fmt(Math.abs(lift), 3) + ' N' : '-' }),
+        h('div', { text: 'Side force' }), h('div', { text: ok ? fmt(f.side, 3) + ' N' : '-' }),
+        h('div', { text: 'Drag coefficient (Cd)' }), h('div', { text: v(f.cd) }),
+        h('div', { text: 'Lift coefficient (Cl)' }), h('div', { text: v(f.cl) }),
+        h('div', { text: 'Frontal area' }), h('div', { text: fmt(f.areaMM2 / 100, 2) + ' cm\u00b2' }),
         h('div', { text: 'Grid' }), h('div', { text: st.info.N.join(' x ') + ' (' + fmt(tunnel.dx, 2) + ' mm)' }),
         h('div', { text: 'Steps' }), h('div', { text: tunnel.steps.toLocaleString() })));
   };
@@ -404,6 +438,7 @@ export function aeroTool() {
       sel('Wind blows toward', [['+X', '+X'], ['-X', '-X'], ['+Y', '+Y'], ['-Y', '-Y'], ['-Z', 'Down (-Z)'], ['+Z', 'Up (+Z)']], st.wind, (v) => { st.wind = v; setup(); render(); }),
       num('Wind speed', st.speed, (v) => { st.speed = Number(v) || 10; if (tunnel) tunnel.speed = st.speed; updateStats(); }, 'm/s'),
       seg('Detail', [['draft', 'Fast'], ['normal', 'Normal'], ['fine', 'Fine']], st.quality, (v) => { st.quality = v; setup(); render(); }),
+      check('Part sits on the ground (air flows over the plate, not under it)', st.ground, (v) => { st.ground = v; setup(); render(); }),
       h('div', { class: 'acts' },
         h('button', { class: 'btn', type: 'button', onclick: () => { setup(); render(); } }, 'Restart'),
         h('button', { class: 'btn pri', type: 'button', onclick: () => { st.running = !st.running; render(); } }, st.running ? 'Pause' : 'Run')),

@@ -14,6 +14,8 @@ uniform ivec3 N; uniform int TX;
 const ivec3 C[19] = ivec3[19](${C.map((c) => `ivec3(${c.join(',')})`).join(',')});
 const float W[19] = float[19](${W.map((w) => w.toFixed(10)).join(',')});
 const int OP[19] = int[19](${OPP.join(',')});
+const int MZ[19] = int[19](0,1,2,3,4,6,5,7,8,9,10,13,14,11,12,17,18,15,16);
+uniform int FLOOR;
 ivec2 A(ivec3 p) { return ivec2(p.x + (p.z % TX) * N.x, p.y + (p.z / TX) * N.y); }
 vec4 tex(int k, ivec2 a) {
   if (k == 0) return texelFetch(t0, a, 0);
@@ -23,7 +25,8 @@ vec4 tex(int k, ivec2 a) {
   return texelFetch(t4, a, 0);
 }
 float pop(int i, ivec3 p) { return tex(i / 4, A(p))[i % 4]; }
-bool solid(ivec3 p) { return texelFetch(sol, A(p), 0).r > 0.5; }
+bool solid(ivec3 p) { return texelFetch(sol, A(p), 0).r > 0.25; }
+bool body(ivec3 p) { return texelFetch(sol, A(p), 0).r > 0.75; }
 float feq(int i, float rho, vec3 u) { float cu = dot(vec3(C[i]), u); return W[i] * rho * (1.0 + 3.0 * cu + 4.5 * cu * cu - 1.5 * dot(u, u)); }
 bool cell(out ivec3 x) {
   ivec2 fc = ivec2(gl_FragCoord.xy);
@@ -48,6 +51,13 @@ void main() {
       ivec3 s = x - C[i];
       if (s.x < 0) f[i] = feq(i, 1.0, ui);
       else if (s.x >= N.x) f[i] = pop(i, ivec3(N.x - 1, clamp(s.y, 0, N.y - 1), clamp(s.z, 0, N.z - 1)));
+      else if (FLOOR == 1 && s.z < 0) {
+        // slip ground: the particle bounced off the floor like a mirror
+        ivec3 q = ivec3(s.x, s.y, x.z);
+        if (q.y < 0 || q.y >= N.y) f[i] = feq(i, 1.0, ui);
+        else if (solid(q)) f[i] = pop(OP[i], x);
+        else f[i] = pop(MZ[i], q);
+      }
       else if (s.y < 0 || s.y >= N.y || s.z < 0 || s.z >= N.z) f[i] = feq(i, 1.0, ui);
       else if (solid(s)) f[i] = pop(OP[i], x);
       else f[i] = pop(i, s);
@@ -84,7 +94,7 @@ void main() {
     float fi = pop(i, x);
     rho += fi; m += fi * vec3(C[i]);
     ivec3 s = x + C[i];
-    if (i > 0 && s.x >= 0 && s.y >= 0 && s.z >= 0 && s.x < N.x && s.y < N.y && s.z < N.z && solid(s)) F += 2.0 * fi * vec3(C[i]);
+    if (i > 0 && s.x >= 0 && s.y >= 0 && s.z >= 0 && s.x < N.x && s.y < N.y && s.z < N.z && body(s)) F += 2.0 * (fi - W[i]) * vec3(C[i]);
   }
   macro = vec4(rho, m / max(rho, 0.2));
   force = vec4(F, 0.0);
@@ -171,6 +181,8 @@ export class WindTunnel {
     const char = Math.max(ext[1], ext[2], ext[0] * 0.35, 1e-3);
     const Q = AERO_QUALITY[opts.quality] || AERO_QUALITY.normal;
     let dx = char / Q.across;
+    const floor = false;
+    const mirrorZ = opts.mirrorZ;
     const dims = (d) => [Math.ceil((ext[0] + 4.2 * char) / d), Math.ceil((ext[1] + 2.4 * char) / d), Math.ceil((ext[2] + 2.4 * char) / d)];
     let Nd = dims(dx);
     while (Nd[0] * Nd[1] * Nd[2] > Q.budget) { dx *= 1.08; Nd = dims(dx); }
@@ -183,7 +195,10 @@ export class WindTunnel {
     this.charCells = char / dx;
     this.N = Nd; this.TX = TX; this.W = Nd[0] * TX; this.H = Nd[1] * TY; this.dx = dx;
     // lattice origin in the rotated frame
-    const o = [mn[0] - 1.2 * char, (mn[1] + mx[1]) / 2 - Nd[1] * dx / 2, (mn[2] + mx[2]) / 2 - Nd[2] * dx / 2];
+    const o = [mn[0] - 1.2 * char, (mn[1] + mx[1]) / 2 - Nd[1] * dx / 2, floor ? (opts.floorZ ?? mn[2]) : (mn[2] + mx[2]) / 2 - Nd[2] * dx / 2];
+    this.floor = floor;
+    // ground by mirror image: only cells above the mirror plane count for forces and area
+    this.zCut = mirrorZ != null && Math.abs(ez[2]) > 0.5 ? (mirrorZ - o[2]) / dx : -Infinity;
     this.o = o;
     for (let i = 0; i < n; i++) for (let a = 0; a < 3; a++) L[3 * i + a] = (L[3 * i + a] - o[a]) / dx;
     const occ = voxelize(L, T, [0, 0, 0], 1, Nd[0], Nd[1], Nd[2]);
@@ -191,14 +206,14 @@ export class WindTunnel {
     // frontal area (cells) and body extent in lattice
     const front = new Uint8Array(Nd[1] * Nd[2]);
     let solidCells = 0;
-    for (let z = 0; z < Nd[2]; z++) for (let y = 0; y < Nd[1]; y++) for (let x = 0; x < Nd[0]; x++) if (occ[x + Nd[0] * (y + Nd[1] * z)]) { front[y + Nd[1] * z] = 1; solidCells++; }
+    for (let z = 0; z < Nd[2]; z++) for (let y = 0; y < Nd[1]; y++) for (let x = 0; x < Nd[0]; x++) if (occ[x + Nd[0] * (y + Nd[1] * z)] === 1 && z + 0.5 > this.zCut) { front[y + Nd[1] * z] = 1; solidCells++; }
     this.areaCells = front.reduce((s, v) => s + v, 0);
     if (!solidCells) throw new Error('The part is too thin to show up in the wind tunnel. Use a higher quality.');
     // atlas data
     const solidData = new Uint8Array(this.W * this.H);
     for (let z = 0; z < Nd[2]; z++) {
       const ox = (z % TX) * Nd[0], oy = Math.floor(z / TX) * Nd[1];
-      for (let y = 0; y < Nd[1]; y++) for (let x = 0; x < Nd[0]; x++) solidData[(oy + y) * this.W + ox + x] = occ[x + Nd[0] * (y + Nd[1] * z)] ? 255 : 0;
+      for (let y = 0; y < Nd[1]; y++) for (let x = 0; x < Nd[0]; x++) { const v = occ[x + Nd[0] * (y + Nd[1] * z)]; solidData[(oy + y) * this.W + ox + x] = v === 1 ? 255 : v === 2 ? 128 : 0; }
     }
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     this.solTex = this._tex(gl.R8, gl.RED, gl.UNSIGNED_BYTE, solidData);
@@ -233,6 +248,7 @@ export class WindTunnel {
     this.macro = new Float32Array(this.W * this.H * 4);
     this.forceBuf = new Float32Array(this.W * this.H * 4);
     this.hist = [];
+    this.rhoAvg = null;
     this.flowThrough = Nd[0] / this.u0;
     return { N: Nd, dx, cells: Nd[0] * Nd[1] * Nd[2], areaCells: this.areaCells };
   }
@@ -266,6 +282,7 @@ export class WindTunnel {
       gl.uniform1f(gl.getUniformLocation(this.stepProg, 'tau0'), tau0);
       gl.uniform1f(gl.getUniformLocation(this.stepProg, 'uin'), this.u0 * ramp);
       gl.uniform1f(gl.getUniformLocation(this.stepProg, 'csm'), 0.16);
+      gl.uniform1i(gl.getUniformLocation(this.stepProg, 'FLOOR'), this.floor ? 1 : 0);
       gl.bindFramebuffer(gl.FRAMEBUFFER, dst);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       this.cur ^= 1;
@@ -293,8 +310,9 @@ export class WindTunnel {
       const ox = (z % this.TX) * N[0], oy = Math.floor(z / this.TX) * N[1];
       for (let y = 0; y < N[1]; y++) {
         let p = ((oy + y) * this.W + ox) * 4;
+        const upper = z + 0.5 > this.zCut;
         for (let x = 0; x < N[0]; x++, p += 4) {
-          fx += this.forceBuf[p]; fy += this.forceBuf[p + 1]; fz += this.forceBuf[p + 2];
+          if (upper) { fx += this.forceBuf[p]; fy += this.forceBuf[p + 1]; fz += this.forceBuf[p + 2]; }
           const r = this.macro[p];
           if (!(r > 0.3 && r < 3)) bad = true;
           if (x === 2) { rref += r; nref++; }
@@ -305,6 +323,9 @@ export class WindTunnel {
     }
     if (!isFinite(fx + fy + fz)) bad = true;
     this.rhoRef = nref ? rref / nref : 1;
+    if (!this.rhoAvg || this.rhoAvg.length !== this.macro.length / 4) this.rhoAvg = new Float32Array(this.macro.length / 4).fill(1);
+    const kk = this.steps < 400 ? 1 : 0.15;
+    for (let i = 0, j = 0; i < this.rhoAvg.length; i++, j += 4) this.rhoAvg[i] += (this.macro[j] - this.rhoAvg[i]) * kk;
     this.hist.push({ step: this.steps, f: [fx, fy, fz] });
     if (this.hist.length > 400) this.hist.shift();
     return { bad, umax, f: [fx, fy, fz] };
@@ -375,6 +396,22 @@ export class WindTunnel {
     }
     if (ws) { out[0] /= ws; out[1] /= ws; out[2] /= ws; out[3] /= ws; } else out[0] = 1;
     return out;
+  }
+  // trilinear sample of time-averaged density in fluid cells only
+  sampleRho(l) {
+    const N = this.N;
+    const gx = l[0] - 0.5, gy = l[1] - 0.5, gz = l[2] - 0.5;
+    const x0 = Math.floor(gx), y0 = Math.floor(gy), z0 = Math.floor(gz);
+    const fx = gx - x0, fy = gy - y0, fz = gz - z0;
+    let s = 0, ws = 0;
+    for (let c = 0; c < 8; c++) {
+      const x = x0 + (c & 1), y = y0 + ((c >> 1) & 1), z = z0 + ((c >> 2) & 1);
+      if (x < 0 || y < 0 || z < 0 || x >= N[0] || y >= N[1] || z >= N[2]) continue;
+      if (this.occ[x + N[0] * (y + N[1] * z)]) continue;
+      const w = ((c & 1) ? fx : 1 - fx) * (((c >> 1) & 1) ? fy : 1 - fy) * (((c >> 2) & 1) ? fz : 1 - fz) + 1e-6;
+      s += w * this.rhoAvg[this._idx(x, y, z) / 4]; ws += w;
+    }
+    return ws ? s / ws : null;
   }
   cp(rho) {
     const ui = this.u0 * Math.min(1, this.steps / 300);

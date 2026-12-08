@@ -6,6 +6,7 @@ import { h, panel, num, trio, sel, seg, check, pick, actions, note, fmt, toast }
 import { enterSketch, SK, standardPlane, facePlane, profileMeshes, planeFrame, sketchObjects } from './sketcher.js';
 import { compose, mul, matEuler } from '../mat.js';
 import { icon } from './icons.js';
+import { H, arrowHandle, addHandles, clearHandles } from './handles.js';
 import { buildProfiles } from '../sketchgeom.js';
 
 export const T = { active: null };
@@ -36,6 +37,7 @@ function halfHeight(kind, d) {
 export function cancelTool(silent) {
   const t = T.active;
   T.active = null;
+  clearHandles('tool');
   if (t && t.cleanup) t.cleanup();
   clearGroup(V.overlay);
   clearGroup(V.hl);
@@ -150,12 +152,12 @@ function placePoint(ev, kind, dims) {
 export function shapesPanel() {
   const kinds = Object.keys(KIND_NAMES);
   const grid = h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: '6px' } },
-    ...kinds.map((k) => h('button', { class: 'btn', type: 'button', title: 'Add a ' + KIND_NAMES[k].toLowerCase(), style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '3px', fontWeight: '500', padding: '8px 2px' }, onclick: () => startPlace(k, false) },
+    ...kinds.map((k) => h('button', { class: 'btn', type: 'button', 'data-shape': k, title: 'Click then click the plate, or drag it onto the plate', style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '3px', fontWeight: '500', padding: '8px 2px' }, onclick: () => startPlace(k, false) },
       h('span', { html: icon(k), style: { width: '34px', height: '34px', display: 'block' } }), KIND_NAMES[k])));
   const holeGrid = h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: '6px' } },
-    ...['box', 'cylinder', 'cone'].map((k) => h('button', { class: 'btn', type: 'button', style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '3px', fontWeight: '500', padding: '8px 2px' }, onclick: () => startPlace(k, true) },
+    ...['box', 'cylinder', 'cone'].map((k) => h('button', { class: 'btn', type: 'button', 'data-shape': k, 'data-hole': '1', style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '3px', fontWeight: '500', padding: '8px 2px' }, onclick: () => startPlace(k, true) },
       h('span', { html: icon('hole'), style: { width: '30px', height: '30px', display: 'block', color: '#8b96a3' } }), KIND_NAMES[k] + ' hole')));
-  panel('box', 'Shapes', note('Click a shape, then click where it goes. Drag parts to move them. Select two or more and press Group to merge them; holes cut away.'),
+  panel('box', 'Shapes', note('Drag a shape onto the plate (or click it, then click the plate). Drag parts to move them; drop them on the bin to delete. Pull the white knobs to resize, the black cone to lift, the blue ring to turn.'),
     grid, h('h4', { text: 'Holes' }), holeGrid,
     h('div', { class: 'hr' }), h('h4', { text: 'Snap grid' }),
     seg(null, [[0, 'Off'], [0.1, '0.1'], [0.5, '0.5'], [1, '1'], [2, '2'], [5, '5']], A.doc.settings.snap, (v) => { A.doc.settings.snap = Number(v); emit('doc'); }),
@@ -316,12 +318,20 @@ export function toggleHole() {
 }
 
 // ---------- generic feature dialog with live preview ----------
-function featureDialog({ iconKey, title, feature, editId, build, validate, onOk, picks, cleanup, afterRebuild }) {
+function featureDialog({ iconKey, title, feature, editId, build, validate, onOk, picks, cleanup, afterRebuild, arrows }) {
   let f = feature;
+  const refreshArrows = () => {
+    if (!arrows || H.drag) return;
+    clearHandles('tool');
+    const list = arrows(f, tool).filter(Boolean);
+    for (const a of list) a.tag = 'tool';
+    if (list.length) addHandles(list);
+  };
   const tool = {
     kind: 'feature', f,
     hint: '',
-    set(patch, rerender = true) { f = { ...f, ...patch }; tool.f = f; preview(); if (rerender) render(); },
+    set(patch, rerender = true) { f = { ...f, ...patch }; tool.f = f; preview(); if (rerender) render(); refreshArrows(); },
+    refreshArrows: () => refreshArrows(),
     render() { render(); },
     cleanup,
   };
@@ -350,6 +360,7 @@ function featureDialog({ iconKey, title, feature, editId, build, validate, onOk,
   }
   tool.ok = ok;
   tool.picks = picks;
+  setTimeout(() => refreshArrows(), 0);
   tool.onRebuilt = () => { if (T.active === tool) { const st = A.status.get(f.id); const n = document.querySelector('#panel .note.bad'); if (st && !st.ok && !n) render(); else if ((!st || st.ok) && n) render(); if (tool.redrawOverlay) tool.redrawOverlay(); } };
   begin(tool);
   preview();
@@ -365,6 +376,19 @@ function bodyOptions(withAuto) {
   const out = withAuto ? [['', 'Auto: bodies it touches']] : [];
   for (const b of A.bodies) if (!b.hole) out.push([b.id, bodyName(b.id)]);
   return out;
+}
+
+// a draggable arrow that edits one numeric value of the feature being made
+function valueArrow(tool, key, origin, dir, value, opts = {}) {
+  if (typeof value !== 'number') return null;
+  const scale = opts.scale || 1;
+  return arrowHandle({
+    origin, dir, len: value * scale, color: opts.color || 0x2f80ed, min: (opts.min ?? -Infinity) * scale, max: (opts.max ?? Infinity) * scale,
+    snap: (opts.snap || Math.max(0.1, A.doc.settings.snap || 0.5)) * scale,
+    label: (L) => (opts.label || key) + ' ' + fmt(L / scale, 2) + (opts.unit === '' ? '' : ' ' + (opts.unit || 'mm')),
+    onMove: (L) => tool.set({ [key]: r4(L / scale) }, false),
+    onEnd: () => tool.render(),
+  });
 }
 
 // ---------- extrude / revolve ----------
@@ -399,6 +423,21 @@ export function extrudeTool(editF, revolve) {
       addFeature(f, look);
     },
     afterRebuild: (f) => drawProfiles(f),
+    arrows: (f, t) => {
+      if (revolve) return [];
+      const sk = sks.find((s) => s.id === f.sketch);
+      if (!sk) return [];
+      const { loops, profiles } = buildProfiles(sk.ents);
+      const pi = f.prof && f.prof.length ? f.prof[0] : 0;
+      if (!profiles[pi]) return [];
+      const poly = loops[profiles[pi].outer].poly;
+      const c2 = poly.reduce((a, p) => [a[0] + p[0] / poly.length, a[1] + p[1] / poly.length], [0, 0]);
+      const P = planeFrame(sk.plane);
+      const o = [P.o[0] + P.x[0] * c2[0] + P.y[0] * c2[1], P.o[1] + P.x[1] * c2[0] + P.y[1] * c2[1], P.o[2] + P.x[2] * c2[0] + P.y[2] * c2[1]];
+      const out = [valueArrow(t, 'dist', o, P.n, f.dist, { label: 'Distance', min: -1e5 })];
+      if (f.mode === 'two') out.push(valueArrow(t, 'dist2', o, P.n.map((v) => -v), f.dist2, { label: 'Distance 2', min: 0 }));
+      return out;
+    },
     build: (f, t) => {
       const sk = sks.find((s) => s.id === f.sketch);
       const nprof = sk ? buildProfiles(sk.ents).profiles.length : 0;
@@ -478,6 +517,23 @@ function basePickTool({ iconKey, title, type, editF, faces }) {
       faces ? note('Walls are built inward from the outside surface.') : null,
     ],
     cleanup: () => { if (base.id && V.pinned) V.pinned.clear(); },
+    arrows: (f, t) => {
+      const g = base.g;
+      const b = A.bodyById.get(f.body);
+      if (!g || !b) return [];
+      const c = [(b.bbox[0][0] + b.bbox[1][0]) / 2, (b.bbox[0][1] + b.bbox[1][1]) / 2, (b.bbox[0][2] + b.bbox[1][2]) / 2];
+      if (faces) {
+        const r = (f.faces || [])[0];
+        if (!r) return [];
+        return [valueArrow(t, sizeKey, r.c, r.n.map((v) => -v), f[sizeKey], { label: 'Wall', min: 0.05, snap: 0.1 })];
+      }
+      const e = (f.edges || [])[0];
+      if (!e) return [];
+      const m = e.mid || e;
+      let d = [m[0] - c[0], m[1] - c[1], m[2] - c[2]];
+      const l = Math.hypot(...d) || 1; d = d.map((v) => v / l);
+      return [valueArrow(t, sizeKey, m, d, f[sizeKey], { label: sizeLabel, min: 0.05, snap: 0.1, scale: 3 })];
+    },
   });
   tool.redrawOverlay = redraw;
   tool.hint = faces ? 'Click faces to open (toggle). Enter = OK.' : 'Click edges to pick (click again to remove). Enter = OK.';
@@ -635,6 +691,14 @@ export function patternTool(editF) {
   const f0 = editF ? clone(editF) : { id: uid(), type: 'pattern', bodies: ids, kind: 'lin', axis: 'X', count: 3, step: r4(Math.max(5, sz.x * 1.25)), axis2: '', count2: 2, step2: r4(Math.max(5, sz.y * 1.25)), center: [r4(c.x - sz.x * 1.5), r4(c.y), 0], angle: 360, join: false };
   featureDialog({
     iconKey: 'pattern', title: 'Pattern', feature: f0, editId: editF && editF.id,
+    arrows: (f, t) => {
+      if (f.kind !== 'lin') return [];
+      const cc = selectionBox(f.bodies).getCenter(new THREE.Vector3()).toArray();
+      const ax = { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
+      const out = [valueArrow(t, 'step', cc, ax[f.axis] || ax.X, f.step, { label: 'Spacing', min: 0.1 })];
+      if (f.axis2) out.push(valueArrow(t, 'step2', cc, ax[f.axis2], f.step2, { label: 'Spacing 2', min: 0.1, color: 0x30a46c }));
+      return out;
+    },
     build: (f, t) => [
       seg('Type', [['lin', 'Rows'], ['circ', 'Circle']], f.kind, (v) => t.set({ kind: v })),
       f.kind === 'lin' ? seg('Direction', [['X', 'X'], ['Y', 'Y'], ['Z', 'Z']], f.axis, (v) => t.set({ axis: v })) : seg('Around axis', [['X', 'X'], ['Y', 'Y'], ['Z', 'Z']], f.axis, (v) => t.set({ axis: v })),

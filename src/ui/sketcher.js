@@ -125,7 +125,7 @@ function snap(v) {
   const s = A.doc.settings.snap || 0;
   return s > 0 ? Math.round(v / s) * s : v;
 }
-function cursorPoint(ev) {
+function cursorPoint(ev, dragging) {
   const hit = planeHit(ev, SK.tplane);
   if (!hit) return null;
   let p = to2(SK.P, hit);
@@ -134,7 +134,7 @@ function cursorPoint(ev) {
   // snap to existing points
   let best = null, bd = 11;
   const cands = [[0, 0]];
-  SK.ents.forEach((e) => cands.push(...snapPoints(e)));
+  SK.ents.forEach((e, i) => { if (!dragging || i !== dragging.i) cands.push(...snapPoints(e)); });
   for (const c of SK.clicks) cands.push(c);
   for (const c of cands) {
     const s = toScreen(to3(SK.P, c));
@@ -188,13 +188,13 @@ export function redraw() {
   }
   // points
   const pts = [];
-  SK.ents.forEach((e) => { if (e.t === 'line' || e.t === 'arc') pts.push(...to3(SK.P, e.a), ...to3(SK.P, e.b)); else if (e.t === 'circle' || e.t === 'poly') pts.push(...to3(SK.P, e.c)); });
+  SK.ents.forEach((e) => { if (SK.tool === 'select') { for (const [, q] of entHandles(e)) pts.push(...to3(SK.P, q)); } else if (e.t === 'line' || e.t === 'arc') pts.push(...to3(SK.P, e.a), ...to3(SK.P, e.b)); else if (e.t === 'circle' || e.t === 'poly') pts.push(...to3(SK.P, e.c)); });
   for (const c of SK.clicks) pts.push(...to3(SK.P, c));
   if (SK.cursor) pts.push(...to3(SK.P, SK.cursor));
   if (pts.length) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    const p = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x1b2026, size: 6, sizeAttenuation: false, depthTest: false }));
+    const p = new THREE.Points(geo, new THREE.PointsMaterial({ color: SK.tool === 'select' ? 0xf28c28 : 0x1b2026, size: SK.tool === 'select' ? 9 : 6, sizeAttenuation: false, depthTest: false }));
     p.renderOrder = 9;
     V.sketchGroup.add(p);
   }
@@ -225,17 +225,107 @@ function showDim(ev) {
 }
 export function hideDim() { const b = dimEl(); if (b) { b.style.display = 'none'; document.getElementById('diminput').value = ''; } }
 
+function entHandles(e) {
+  switch (e.t) {
+    case 'line': return [['a', e.a], ['b', e.b]];
+    case 'arc': return [['a', e.a], ['b', e.b], ['m', e.m]];
+    case 'circle': return [['c', e.c], ['r', [e.c[0] + e.r, e.c[1]]]];
+    case 'rect': return [['00', [e.a[0], e.a[1]]], ['10', [e.b[0], e.a[1]]], ['11', [e.b[0], e.b[1]]], ['01', [e.a[0], e.b[1]]]];
+    case 'poly': { const t = (e.rot || 0) * Math.PI / 180; return [['c', e.c], ['v', [e.c[0] + e.r * Math.cos(t), e.c[1] + e.r * Math.sin(t)]]]; }
+    case 'slot': return [['a', e.a], ['b', e.b]];
+    default: return [];
+  }
+}
+function applyHandle(e, key, p) {
+  const n = { ...e };
+  switch (e.t) {
+    case 'line': case 'arc': case 'slot': n[key] = p; break;
+    case 'circle': if (key === 'c') n.c = p; else n.r = Math.max(0.01, Math.hypot(p[0] - e.c[0], p[1] - e.c[1])); break;
+    case 'rect': { const a = e.a.slice(), b = e.b.slice(); if (key[0] === '0') a[0] = p[0]; else b[0] = p[0]; if (key[1] === '0') a[1] = p[1]; else b[1] = p[1]; n.a = a; n.b = b; break; }
+    case 'poly': if (key === 'c') n.c = p; else { n.r = Math.max(0.01, Math.hypot(p[0] - e.c[0], p[1] - e.c[1])); n.rot = Math.round(Math.atan2(p[1] - e.c[1], p[0] - e.c[0]) * 180 / Math.PI * 100) / 100; } break;
+  }
+  return n;
+}
+function moveEnt(e, d) {
+  const m = (q) => [q[0] + d[0], q[1] + d[1]];
+  const n = { ...e };
+  for (const k of ['a', 'b', 'm', 'c']) if (n[k]) n[k] = m(n[k]);
+  return n;
+}
+function screenPick(ev) {
+  const r = V.canvas.getBoundingClientRect();
+  const mx = ev.clientX - r.left, my = ev.clientY - r.top;
+  let best = null, bd = 10;
+  SK.ents.forEach((e, i) => {
+    for (const [key, p] of entHandles(e)) {
+      const s = toScreen(to3(SK.P, p));
+      const d = Math.hypot(s[0] - mx, s[1] - my);
+      if (d < bd) { bd = d; best = { i, key }; }
+    }
+  });
+  return best;
+}
+function entUnder(ev) {
+  const r = V.canvas.getBoundingClientRect();
+  const mx = ev.clientX - r.left, my = ev.clientY - r.top;
+  let best = -1, bd = 8;
+  SK.ents.forEach((e, i) => {
+    for (const s of entSegments(e).segs) {
+      const poly = s.t === 'C' ? segPoly([s]) : s.t === 'L' ? [s.a, s.b] : tessArc(s.a, s.m, s.b, 4);
+      for (let k = 0; k < poly.length - (s.t === 'C' ? 0 : 1); k++) {
+        const a = toScreen(to3(SK.P, poly[k])), b = toScreen(to3(SK.P, poly[(k + 1) % poly.length]));
+        const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+        let t = l2 ? ((mx - a[0]) * dx + (my - a[1]) * dy) / l2 : 0; t = Math.max(0, Math.min(1, t));
+        const d = Math.hypot(mx - a[0] - t * dx, my - a[1] - t * dy);
+        if (d < bd) { bd = d; best = i; }
+      }
+    }
+  });
+  return best;
+}
+export function skHover(ev) {
+  if (SK.drag || SK.clicks.length) return;
+  const hp = SK.tool === 'select' ? screenPick(ev) : null;
+  V.canvas.style.cursor = hp ? 'grab' : (SK.tool === 'select' && entUnder(ev) >= 0 ? 'move' : '');
+}
 export function skMove(ev) {
+  if (SK.drag) {
+    const hit = planeHit(ev, SK.tplane);
+    if (!hit) return;
+    const dr = SK.drag;
+    if (dr.key) {
+      const cp = cursorPoint(ev, dr);
+      if (!cp) return;
+      SK.ents[dr.i] = applyHandle(dr.orig, dr.key, cp.p);
+    } else {
+      const p = to2(SK.P, hit);
+      const d = [snap(p[0] - dr.p0[0]), snap(p[1] - dr.p0[1])];
+      SK.ents[dr.i] = moveEnt(dr.orig, d);
+    }
+    redraw();
+    return;
+  }
+  skHover(ev);
   const cp = cursorPoint(ev);
   if (!cp) return;
   SK.cursor = cp.p;
   showDim(ev);
   redraw();
 }
+export function skUp() {
+  if (!SK.drag) return;
+  SK.drag = null;
+  V.canvas.style.cursor = '';
+  redraw();
+}
 function pushEnt(e) { SK.undo.push(JSON.stringify(SK.ents)); SK.ents.push(e); }
 export function skDown(ev) {
   if (ev.button !== 0) { endChain(); return; }
   if (SK.tool === 'select') {
+    const hp = screenPick(ev);
+    if (hp) { SK.undo.push(JSON.stringify(SK.ents)); SK.sel = hp.i; SK.drag = { i: hp.i, key: hp.key, orig: JSON.parse(JSON.stringify(SK.ents[hp.i])) }; redraw(); return true; }
+    const ei = entUnder(ev);
+    if (ei >= 0) { const hit = planeHit(ev, SK.tplane); if (hit) { SK.undo.push(JSON.stringify(SK.ents)); SK.sel = ei; SK.drag = { i: ei, p0: to2(SK.P, hit), orig: JSON.parse(JSON.stringify(SK.ents[ei])) }; redraw(); return true; } }
     const r = V.canvas.getBoundingClientRect();
     const mx = ev.clientX - r.left, my = ev.clientY - r.top;
     let best = -1, bd = 9;

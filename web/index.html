@@ -99,6 +99,10 @@ aside{background:var(--panel);overflow:auto;min-height:0}
 #vbar svg{width:17px;height:17px}
 #dimbox{position:absolute;display:none;gap:4px;align-items:center;background:#1b1f24;color:#fff;padding:4px 6px;border-radius:6px;font-size:12px;box-shadow:0 4px 14px #0005;z-index:5}
 #dimbox input{width:90px;padding:2px 5px;border:1px solid #556;border-radius:4px;background:#2a2f36;color:#fff}
+#dimtag{position:absolute;display:none;background:#1b1f24;color:#fff;padding:4px 8px;border-radius:6px;font-size:12px;pointer-events:none;z-index:6;white-space:nowrap;font-variant-numeric:tabular-nums;box-shadow:0 3px 10px #0005}
+#trash{position:absolute;right:16px;bottom:16px;width:118px;height:84px;border-radius:12px;border:2px dashed #e5484d;background:#e5484d22;color:#e5484d;display:none;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:12px;font-weight:600;pointer-events:none}
+#trash svg{width:28px;height:28px}
+#trash.hot{background:#e5484d;color:#fff;border-style:solid}
 #legend{position:absolute;left:12px;top:12px;display:none;background:#ffffffe6;color:#1b2026;border-radius:8px;padding:8px 10px;font-size:12px;box-shadow:0 2px 10px #0002;width:min(250px,60%)}
 :root[data-theme=dark] #legend{background:#22262ce6;color:#e4e8ee}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]) #legend{background:#22262ce6;color:#e4e8ee}}
@@ -117,6 +121,8 @@ aside{background:var(--panel);overflow:auto;min-height:0}
     <div id="vbar"></div>
     <div id="dimbox"><span id="dimlabel">Length</span><input id="diminput" inputmode="decimal" aria-label="Exact size"><span>Enter</span></div>
     <div id="hint"></div>
+    <div id="dimtag"></div>
+    <div id="trash" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg><span>Drop to delete</span></div>
   </div>
   <aside id="panel" aria-label="Properties"></aside>
 </main>

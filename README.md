@@ -16,11 +16,15 @@ Needs Windows 10 or 11 with the Microsoft Edge WebView2 Runtime (already on Wind
 **Tinkercad side**
 - Shapes: box (with rounded edges), cylinder, sphere, half sphere, cone, torus, tube, wedge, pyramid, polygon prism
 - Solid / Hole on any body; **Group** merges solids and cuts holes
-- Click to drop shapes on the blue build plate or on top of parts; drag parts to move them; snap grid
+- Drag shapes from the ribbon or the Shapes panel straight onto the plate or onto a part (or click, then click where it goes)
+- Drag parts to move them; drop them on the red bin to delete
+- Handles on the selected part: white corner/side knobs resize, the top knob sets height, the black cone lifts, the blue ring turns it (15 degree steps, hold Shift for 1 degree); sizes show next to the mouse
+- Snap grid
 - Align, Drop to plate, Duplicate, arrow-key nudging
 
 **Fusion 360 side**
-- **Sketch** on the Top / Front / Right planes or on any flat face: line, rectangle, center rectangle, circle, 3-point arc, polygon, slot, construction lines; type exact sizes while drawing; edit any curve's numbers afterwards
+- **Sketch** on the Top / Front / Right planes or on any flat face: line, rectangle, center rectangle, circle, 3-point arc, polygon, slot, construction lines; type exact sizes while drawing; with Select (Esc), drag the orange dots to reshape curves or drag a curve to move it
+- Drag the blue arrow in the view to set Extrude distance, Fillet / Chamfer size, Shell wall and Pattern spacing
 - **Extrude** (one side, both sides equal, two sides) and **Revolve**, as a new body or to join, cut or intersect
 - **Fillet**, **Chamfer**, **Shell**, **Scale**, **Mirror**, **Pattern** (rows, grids, circular), **Combine** (join / cut / intersect), **Hull**
 - **History timeline**: edit any step, rename, turn off, delete, or roll back; later steps rebuild
@@ -28,8 +32,8 @@ Needs Windows 10 or 11 with the Microsoft Edge WebView2 Runtime (already on Wind
 - Move / rotate gizmo, view cube, orthographic view, section view, measure tool, undo / redo
 
 **Simulation**
-- **Stress test**: pick faces that are held still and faces that are pushed, set the force and material; the part is colored **green (strong) to red (weakest)**, with peak stress, safety factor, bending and weight. Linear-static finite elements on a voxel mesh with bending-accurate brick elements (a 100 x 10 x 10 mm cantilever matches beam theory to within 0.1 percent on deflection).
-- **Wind tunnel**: GPU lattice-Boltzmann air flow (D3Q19 with a turbulence model) around your part; live flow lines, pressure colors on the part (red pushing, blue suction), speed slice, and drag / lift / side forces with Cd and Cl. Good for comparing shapes; treat the numbers as estimates (roughly 20 to 30 percent).
+- **Stress test**: click any face and choose Hold still, Push, Pull or Press down from the menu; drag the round knob on a load arrow to set the force; pick the material; the part is colored **green (strong) to red (weakest)**, with peak stress, safety factor, bending and weight. Linear-static finite elements on a voxel mesh with bending-accurate brick elements (a 100 x 10 x 10 mm cantilever matches beam theory to within 0.1 percent on deflection).
+- **Wind tunnel**: GPU lattice-Boltzmann air flow (D3Q19 with a turbulence model) around your part, with the build plate acting as the ground for parts sitting on it; live flow lines, pressure colors on the part (red pushing, blue suction), speed slice, and drag / lift / side forces with Cd and Cl. Good for comparing shapes; treat the numbers as estimates (roughly 20 to 30 percent).
 
 **Files**
 - **Export STEP**: selected bodies, or all visible solids. Each body becomes one closed solid with its color. The export checks for non-manifold or open edges and warns you.
