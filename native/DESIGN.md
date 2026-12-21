@@ -26,18 +26,18 @@ and publishes zips/AppImages to the `native-latest` release.
 
 | # | Part | Weight | Status |
 |---|------|--------|--------|
-| 1 | Build system, CI for 5 targets, packaging, self-test | 5 | in progress |
-| 2 | Viewer: OCCT in Qt, plate/grid, view cube, orbit/pan/zoom presets | 6 | in progress |
-| 3 | Document, .forgecad compat, undo/redo, autosave, parameters | 6 | in progress |
-| 4 | Kernel core: shapes, booleans, group/holes, move/copy/scale/mirror/pattern/combine/import | 8 | in progress |
-| 5 | Main window: ribbon, browser, timeline, property panel, status bar, themes | 8 | in progress |
-| 6 | Placement, selection, gizmo move/rotate, resize handles, trash, nudge | 7 | |
-| 7 | STEP import/export with names, colors, manifold checks | 3 | |
+| 1 | Build system, CI for 5 targets, packaging, self-test | 5 | done |
+| 2 | Viewer: OCCT in Qt, plate/grid, view cube, orbit/pan/zoom presets | 6 | done |
+| 3 | Document, .forgecad compat, undo/redo, autosave, parameters | 6 | done |
+| 4 | Kernel core: shapes, booleans, group/holes, move/copy/scale/mirror/pattern/combine/import | 8 | done |
+| 5 | Main window: ribbon, browser, timeline, property panel, status bar, themes | 8 | done |
+| 6 | Placement, selection, gizmo move/rotate, resize handles, trash, nudge | 7 | done except resize handles and trash |
+| 7 | STEP import/export with names, colors, manifold checks | 3 | done |
 | 8 | Sketcher | 10 | |
-| 9 | Extrude, revolve, fillet, chamfer, shell, draft, hull with picking + drag arrows | 8 | |
+| 9 | Extrude, revolve, fillet, chamfer, shell, draft, hull with picking + drag arrows | 8 | fillet, chamfer, shell done |
 | 10 | Text/engrave, loft, sweep, holes, threads | 8 | |
 | 11 | Print prep: lay flat, overhang view, bed, STL/3MF | 4 | |
-| 12 | Settings dialog: units, grid, mouse/keys, look, defaults | 5 | |
+| 12 | Settings dialog: units, grid, mouse/keys, look, defaults | 5 | done; printer, material and mesh defaults wait for their tools |
 | 13 | Measure, section, align | 3 | |
 | 14 | Stress test (FEA port) | 8 | |
 | 15 | Wind tunnel (LBM port) | 8 | |

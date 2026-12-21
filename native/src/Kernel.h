@@ -73,9 +73,17 @@ class Kernel {
   bool exportStep(const QString& path, const QStringList& ids, const QMap<QString, QString>& names,
                   const QMap<QString, QString>& colors, QStringList& warnings, QString* err);
   TopoDS_Shape bodyShape(const QString& id) const;
+  // the body as it was right after a step (empty id = before the first step)
+  TopoDS_Shape bodyShapeAfter(const QString& featureId, const QString& bodyId) const;
   void resetCache() { cache_.clear(); }
 
   static TopoDS_Shape makePrim(const QString& kind, const QJsonObject& dims);
+  // references that survive edits: edges by middle point and curve type, faces by center and normal
+  static QJsonObject edgeRef(const TopoDS_Shape& edge);
+  static QJsonObject faceRef(const TopoDS_Shape& body, const TopoDS_Shape& face);
+  static QVector<TopoDS_Shape> findEdges(const TopoDS_Shape& body, const QJsonArray& refs);
+  static QVector<TopoDS_Shape> findFaces(const TopoDS_Shape& body, const QJsonArray& refs);
+  static QVector<TopoDS_Shape> edgesOfFace(const TopoDS_Shape& face);  // without seams
   static bool isValid(const TopoDS_Shape& s);
   static BodyProps props(const TopoDS_Shape& s);
 

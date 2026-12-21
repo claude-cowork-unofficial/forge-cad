@@ -57,6 +57,12 @@ class Viewer : public QOpenGLWidget, public AIS_ViewController {
   QString gizmoMode() const { return gizmoMode_; }
   void refreshGizmo();
 
+  // click edges or faces of one body; base is the body before the step being made, so picks stay
+  // valid while the preview changes it. In edge mode a face click hands over the face.
+  void startSubPick(const TopoDS_Shape& base, bool faces, std::function<void(const TopoDS_Shape&)> onPick);
+  void setPicked(const QVector<TopoDS_Shape>& shapes);
+  void stopSubPick();
+
   // tool hooks: when set, the tool gets first chance at mouse events
   std::function<bool(QMouseEvent*)> toolPress, toolMove, toolRelease;
   std::function<void(QMouseEvent*)> toolHover;
@@ -82,6 +88,7 @@ class Viewer : public QOpenGLWidget, public AIS_ViewController {
   void OnSelectionChanged(const Handle(AIS_InteractiveContext)& ctx, const Handle(V3d_View)& view) override;
 
  private:
+  void useGl();
   Graphic3d_Vec2i dev(const QPoint& p) const;
   void passPress(QMouseEvent* e);
   void passRelease(QMouseEvent* e);
@@ -98,6 +105,9 @@ class Viewer : public QOpenGLWidget, public AIS_ViewController {
   Handle(AIS_Shape) ghost_;
   Handle(AIS_Manipulator) manip_;
   QString gizmoMode_;
+  Handle(AIS_Shape) subBase_, subMarks_;
+  bool subFaces_ = false;
+  std::function<void(const TopoDS_Shape&)> subPick_;
   QHash<QString, Handle(AIS_Shape)> shapes_;
   QHash<QString, quint64> serials_;
   bool coreProfile_ = true;

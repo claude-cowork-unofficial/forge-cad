@@ -82,6 +82,7 @@ class MainWindow : public QMainWindow {
   void patternTool();
   void combineTool();
   void scaleTool();
+  void edgeFaceTool(const QString& type, const QString& editId = {});  // fillet, chamfer, shell
   void editFeature(const QString& id);
   void timelineMenu(const QString& id, const QPoint& pos);
   void bodyMenu(const QPoint& pos);

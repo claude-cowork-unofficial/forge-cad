@@ -34,6 +34,7 @@
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QSettings>
+#include <QSlider>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QStringListModel>
@@ -306,6 +307,9 @@ void MainWindow::buildCommands() {
   addCommand("solidhole", "Solid/Hole", "hole", "Switch between solid and hole", "H", [this]() { toggleHole(); });
   addCommand("mirror", "Mirror", "mirror", "Mirror across a plane", "", [this]() { mirrorTool(); });
   addCommand("pattern", "Pattern", "pattern", "Repeat in rows or a circle", "", [this]() { patternTool(); });
+  addCommand("fillet", "Fillet", "fillet", "Round edges: click them, then set the size", "", [this]() { edgeFaceTool("fillet"); });
+  addCommand("chamfer", "Chamfer", "chamfer", "Bevel edges: click them, then set the size", "", [this]() { edgeFaceTool("chamfer"); });
+  addCommand("shell", "Shell", "shell", "Hollow out a part: click the faces to leave open", "", [this]() { edgeFaceTool("shell"); });
   addCommand("scale", "Scale", "scale", "Resize evenly", "", [this]() { scaleTool(); });
   addCommand("delete", "Delete", "delete", "Delete the selection", "Del", [this]() { deleteSelection(); });
   addCommand("fit", "Fit all", "fit", "Zoom to fit", "F", [this]() { viewer_->fitAll(selIds()); });
@@ -467,7 +471,7 @@ void MainWindow::renderRibbon() {
     groups = {{"Shapes", shapes}, {"Holes", {"hole.box", "hole.round"}}, {"Bring in", {"import"}}};
   } else if (tab_ == "Modify") {
     groups = {{"Arrange", {"move", "rotate", "drop", "duplicate"}}, {"Combine", {"group", "combine", "solidhole"}},
-              {"Copy", {"mirror", "pattern"}}, {"Size", {"scale"}}, {"Remove", {"delete"}}};
+              {"Copy", {"mirror", "pattern"}}, {"Shape", {"fillet", "chamfer", "shell", "scale"}}, {"Remove", {"delete"}}};
   } else {
     groups = {{"View", {"fit", "home", "ortho"}}, {"Design", {"params"}}};
   }
@@ -575,7 +579,7 @@ QWidget* MainWindow::buildTimeline() {
   auto* area = new QScrollArea;
   area->setObjectName("timeline");
   area->setWidgetResizable(true);
-  area->setFixedHeight(48);
+  area->setFixedHeight(54);
   area->setFrameShape(QFrame::NoFrame);
   area->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
   area->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -700,6 +704,7 @@ void MainWindow::toast(const QString& msg, bool bad) {
   toast_->setProperty("bad", bad);
   toast_->style()->unpolish(toast_);
   toast_->style()->polish(toast_);
+  toast_->setMinimumWidth(std::min(520, toast_->fontMetrics().horizontalAdvance(msg.section('\n', 0, 0)) + 40));
   toast_->adjustSize();
   toast_->move((viewer_->width() - toast_->width()) / 2, viewer_->height() - toast_->height() - 18);
   toast_->show();
@@ -769,7 +774,7 @@ QWidget* MainWindow::emptyPanel() {
   if (!A.bodies.isEmpty()) {
     double vol = 0;
     for (const auto& b : A.bodies) if (!b.hole) vol += b.props.volume;
-    v->addWidget(hintText(QString("%1 bodies. Total volume %2 cm³.").arg(A.bodies.size()).arg(fmtNum(vol / 1000, 2))));
+    v->addWidget(hintText(QString("%1 bod" + QString(A.bodies.size() == 1 ? "y" : "ies") + ". Total volume %2 cm³.").arg(A.bodies.size()).arg(fmtNum(vol / 1000, 2))));
   }
   v->addStretch(1);
   return w;
@@ -869,7 +874,10 @@ QWidget* MainWindow::selectionPanel() {
   if (ids.size() == 1) {
     const QString id = ids[0];
     QJsonObject f = A.featureById(id);
-    bool editable = f.value("type").toString() == "prim" && !A.isReferenced(id, id) && A.featureIndex(id) < A.cursorIndex();
+    // sizes stay editable when later steps use the shape (they rebuild on top of it); its place is
+    // then changed by moving the part
+    const bool editable = f.value("type").toString() == "prim" && A.featureIndex(id) < A.cursorIndex();
+    const bool placeable = editable && !A.isReferenced(id, id);
     if (editable) {
       static const QList<QPair<QString, QString>> LABELS = {{"w", "Width"}, {"d", "Depth"}, {"h", "Height"}, {"r", "Round corners"}, {"dia", "Diameter"},
                                                            {"dia1", "Bottom diameter"}, {"dia2", "Top diameter"}, {"tube", "Tube"}, {"od", "Outer diameter"},
@@ -922,11 +930,11 @@ QWidget* MainWindow::selectionPanel() {
         }
         return withUnit(row, isLen ? S.lenUnit() : "deg");
       };
-      form->addRow("Position", trio("pos", true));
-      form->addRow("Rotation", trio("rot", false));
+      if (placeable) {
+        form->addRow("Position", trio("pos", true));
+        form->addRow("Rotation", trio("rot", false));
+      }
       v->addLayout(form);
-    } else if (f.value("type").toString() == "prim") {
-      v->addWidget(hintText("Later steps use this shape, so its size is fixed here. Use Scale, or edit the steps in the history."));
     }
   }
   // info
@@ -1046,8 +1054,11 @@ void MainWindow::featureDialog(const QString& icon, const QString& title, QJsonO
   auto* form = new QFormLayout;
   auto* status = hintText("");
   auto changed = [work, editId, status]() {
-    App::I().setPreview(*work, editId);
     status->setText("");
+    // nothing picked yet: show the part as it is instead of an error
+    for (const char* k : {"edges", "faces"})
+      if (work->value(k).isArray() && work->value(k).toArray().isEmpty()) { App::I().clearPreview(); return; }
+    App::I().setPreview(*work, editId);
   };
   g_liveFields = true;
   build(*work, form, changed);
@@ -1074,6 +1085,10 @@ void MainWindow::featureDialog(const QString& icon, const QString& title, QJsonO
   connect(cancel, &QPushButton::clicked, this, [this]() { App::I().clearPreview(); endDialog(); });
   connect(ok, &QPushButton::clicked, this, [this, work, editId]() {
     App& A = App::I();
+    for (const char* k : {"edges", "faces"})
+      if (work->value(k).isArray() && work->value(k).toArray().isEmpty()) { toast(QString("Click at least one %1 on the part first.").arg(QString(k).chopped(1)), true); return; }
+    const FeatStatus st = A.status.value(work->value("id").toString(), FeatStatus{});
+    if (!st.ok) { toast(st.err, true); return; }  // keep the dialog open so it can be corrected
     A.hasPreview = false;
     A.preview = {};
     A.previewReplaceId.clear();
@@ -1087,6 +1102,7 @@ void MainWindow::featureDialog(const QString& icon, const QString& title, QJsonO
 
 void MainWindow::endDialog() {
   dialogOpen_ = false;
+  viewer_->stopSubPick();
   refreshPanel();
 }
 
@@ -1189,6 +1205,97 @@ void MainWindow::scaleTool() {
   });
 }
 
+void MainWindow::edgeFaceTool(const QString& type, const QString& editId) {
+  cancelTool();
+  App& A = App::I();
+  const bool faces = type == "shell";
+  const QString sizeKey = type == "fillet" ? "r" : type == "chamfer" ? "d" : "t";
+  const QString listKey = faces ? "faces" : "edges";
+  QJsonObject f;
+  QString prev;  // the step right before this one
+  QJsonArray feats = A.features();
+  if (!editId.isEmpty()) {
+    f = A.featureById(editId);
+    int i = A.featureIndex(editId);
+    if (i > 0) prev = feats[i - 1].toObject().value("id").toString();
+  } else {
+    QStringList ids = selIds();
+    if (ids.isEmpty()) for (const auto& b : A.bodies) if (!b.hole && !A.isHidden(b.id)) ids << b.id;
+    if (ids.size() != 1) { toast(ids.isEmpty() ? "Add a part first." : "Select the one part to work on first.", true); return; }
+    int cur = A.cursorIndex();
+    if (cur > 0) prev = feats[cur - 1].toObject().value("id").toString();
+    f = QJsonObject{{"id", A.uid()}, {"type", type}, {"body", ids[0]}, {listKey, QJsonArray()}, {sizeKey, type == "shell" ? 2 : 2}};
+  }
+  TopoDS_Shape base;
+  {
+    QMutexLocker lock(&A.kernelLock);
+    base = A.kernel.bodyShapeAfter(prev, f.value("body").toString());
+  }
+  if (base.IsNull()) { toast("The part for this step is not available. Check the steps before it.", true); return; }
+  BodyProps bp = Kernel::props(base);
+  const double maxSize = std::max(0.5, std::min({bp.xmax - bp.xmin, bp.ymax - bp.ymin, bp.zmax - bp.zmin}) / 2);
+  if (editId.isEmpty() && maxSize < 4) f[sizeKey] = r4(std::max(0.2, maxSize / 4));
+  const QString title = (editId.isEmpty() ? QString() : QString("Edit ")) + (type == "fillet" ? "Fillet" : type == "chamfer" ? "Chamfer" : "Shell");
+  auto picked = std::make_shared<QVector<TopoDS_Shape>>();
+  try { *picked = faces ? Kernel::findFaces(base, f.value(listKey).toArray()) : Kernel::findEdges(base, f.value(listKey).toArray()); } catch (...) {}
+  A.sel.clear();
+  emit A.selectionChanged();
+  featureDialog(type, title, f, [this, base, faces, sizeKey, listKey, maxSize, picked, type](QJsonObject& w, QFormLayout* form, std::function<void()> changed) {
+    auto* wp = &w;
+    form->addRow(hintText(faces ? "Click the faces to leave open. Click again to take one back." : "Click the edges to change, or click a face to take all of its edges. Click again to take one back."));
+    auto* count = new QLabel;
+    auto showCount = [count, picked, faces]() {
+      const int n = picked->size();
+      count->setText(n == 0 ? "None yet" : QString("%1 %2%3").arg(n).arg(faces ? "face" : "edge").arg(n == 1 ? "" : "s"));
+    };
+    showCount();
+    auto* row = new QWidget;
+    auto* rl = new QHBoxLayout(row);
+    rl->setContentsMargins(0, 0, 0, 0);
+    rl->addWidget(count, 1);
+    auto* clear = new QPushButton("Clear");
+    rl->addWidget(clear);
+    form->addRow("Picked", row);
+    auto* edit = numEdit(w.value(sizeKey), true, [wp, sizeKey, changed](QJsonValue v) { (*wp)[sizeKey] = v; changed(); }, 1e-3);
+    form->addRow(type == "fillet" ? "Radius" : type == "chamfer" ? "Size" : "Wall", withUnit(edit, Settings::get().lenUnit()));
+    // drag to change the size without typing
+    auto* slide = new QSlider(Qt::Horizontal);
+    slide->setRange(1, 200);
+    slide->setValue(int(std::lround(w.value(sizeKey).toDouble(2) / maxSize * 200)));
+    slide->setToolTip("Drag to change the size");
+    QObject::connect(slide, &QSlider::valueChanged, slide, [edit, maxSize](int v) {
+      const double mm = std::max(0.1, std::round(v / 200.0 * maxSize * 10) / 10);
+      edit->setText(fmtNum(Settings::get().toDisplay(mm)));
+      emit edit->editingFinished();
+    });
+    form->addRow("", slide);
+    auto apply = [this, wp, base, faces, listKey, picked, showCount, changed]() {
+      QJsonArray refs;
+      for (const auto& s : *picked) refs.append(faces ? Kernel::faceRef(base, s) : Kernel::edgeRef(s));
+      (*wp)[listKey] = refs;
+      showCount();
+      viewer_->setPicked(*picked);
+      changed();
+    };
+    QObject::connect(clear, &QPushButton::clicked, clear, [picked, apply]() { picked->clear(); apply(); });
+    viewer_->startSubPick(base, faces, [picked, faces, apply](const TopoDS_Shape& s) {
+      auto find = [picked](const TopoDS_Shape& x) { for (int i = 0; i < picked->size(); i++) if (picked->at(i).IsSame(x)) return i; return -1; };
+      if (!faces && s.ShapeType() == TopAbs_FACE) {
+        const auto edges = Kernel::edgesOfFace(s);
+        bool all = !edges.isEmpty();
+        for (const auto& e : edges) all = all && find(e) >= 0;
+        for (const auto& e : edges) { int i = find(e); if (all && i >= 0) picked->removeAt(i); else if (!all && i < 0) picked->push_back(e); }
+      } else {
+        int i = find(s);
+        if (i >= 0) picked->removeAt(i); else picked->push_back(s);
+      }
+      apply();
+    });
+    viewer_->setPicked(*picked);
+  }, editId, editId.isEmpty() ? "OK" : "Save");
+  hint(faces ? "Click faces on the part. Drag empty space to turn the view. Enter finishes, Esc cancels." : "Click edges on the part. Drag empty space to turn the view. Enter finishes, Esc cancels.");
+}
+
 void MainWindow::editFeature(const QString& id) {
   App& A = App::I();
   QJsonObject f = A.featureById(id);
@@ -1228,6 +1335,7 @@ void MainWindow::editFeature(const QString& id) {
     }
     return;
   }
+  if (t == "fillet" || t == "chamfer" || t == "shell") { edgeFaceTool(t, id); return; }
   if (t == "move") { toast("To change a move, select the part and move it again."); return; }
   toast("Editing this kind of step arrives with the next native update. You can still turn it off, roll back or delete it.");
 }
@@ -1235,7 +1343,6 @@ void MainWindow::editFeature(const QString& id) {
 // ---------------- shape placement ----------------
 void MainWindow::startPlace(const QString& kind, bool hole) {
   cancelTool();
-  if (dialogOpen_) { App::I().clearPreview(); dialogOpen_ = false; }
   tool_ = "place";
   placeKind_ = kind;
   placeHole_ = hole;
@@ -1296,6 +1403,7 @@ void MainWindow::startPlace(const QString& kind, bool hole) {
 }
 
 void MainWindow::cancelTool() {
+  if (dialogOpen_) { App::I().clearPreview(); endDialog(); }
   if (tool_.isEmpty()) return;
   tool_.clear();
   viewer_->clearGhost();

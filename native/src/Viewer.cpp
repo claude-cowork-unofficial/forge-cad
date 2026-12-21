@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
+#include <QOpenGLContext>
 #include <QPainter>
 #include <QSurfaceFormat>
 #include <QWheelEvent>
@@ -13,6 +14,9 @@
 
 #include <AIS_AnimationCamera.hxx>
 #include <BRepBndLib.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
+#include <StdSelect_BRepOwner.hxx>
 #include <Graphic3d_ArrayOfSegments.hxx>
 #include <Graphic3d_ArrayOfTriangles.hxx>
 #include <Graphic3d_AspectFillArea3d.hxx>
@@ -186,6 +190,12 @@ Viewer::~Viewer() {
   doneCurrent();
 }
 
+// OpenCascade uploads geometry as soon as an object is shown, so the widget's context has to be
+// current outside paintGL as well. macOS drops the data otherwise and the parts stay invisible.
+void Viewer::useGl() {
+  if (glOk_ && isValid() && QOpenGLContext::currentContext() != QOpenGLWidget::context()) makeCurrent();
+}
+
 Graphic3d_Vec2i Viewer::dev(const QPoint& p) const {
   const double r = devicePixelRatioF();
   return Graphic3d_Vec2i(int(p.x() * r), int(p.y() * r));
@@ -261,6 +271,7 @@ void Viewer::applyMouseMap() {
 }
 
 void Viewer::applySettings() {
+  useGl();
   const Settings& S = Settings::get();
   // the dark theme has its own background unless the colors were changed in Settings
   const Settings defaults;
@@ -292,6 +303,7 @@ QString Viewer::bodyOf(const Handle(AIS_InteractiveObject)& o) const {
 }
 
 void Viewer::syncBodies() {
+  useGl();
   if (view_.IsNull()) return;
   App& A = App::I();
   QSet<QString> keep;
@@ -320,6 +332,7 @@ void Viewer::syncBodies() {
 }
 
 void Viewer::styleBodies() {
+  useGl();
   if (ctx_.IsNull()) return;
   App& A = App::I();
   const Settings& S = Settings::get();
@@ -336,7 +349,8 @@ void Viewer::styleBodies() {
     if (!ctx_->IsDisplayed(s)) {
       s->SetColor(qcolor(c));
       if (hole) s->SetTransparency(0.6);
-      ctx_->Display(s, AIS_Shaded, 0, false);
+      ctx_->Display(s, AIS_Shaded, 0, false);  // always load selection, or it cannot be switched on again later
+      if (!subBase_.IsNull()) ctx_->Deactivate(s);
     } else {
       ctx_->SetColor(s, qcolor(c), false);
       ctx_->SetTransparency(s, hole ? 0.6 : 0.0, false);
@@ -347,6 +361,7 @@ void Viewer::styleBodies() {
 }
 
 void Viewer::homeView() {
+  useGl();
   const Handle(Graphic3d_Camera)& cam = view_->Camera();
   const double dist = std::max(100.0, Settings::get().plateSize);
   const gp_Dir back(0.55, -0.85, 0.65);
@@ -357,6 +372,7 @@ void Viewer::homeView() {
 }
 
 void Viewer::fitAll(const QStringList& ids) {
+  useGl();
   Bnd_Box box;
   for (auto it = shapes_.begin(); it != shapes_.end(); ++it) {
     if (!ids.isEmpty() && !ids.contains(it.key())) continue;
@@ -415,6 +431,7 @@ PickResult Viewer::pick(const QPoint& pos) {
 }
 
 void Viewer::setGhost(const TopoDS_Shape& s, const QColor& c, bool hole) {
+  useGl();
   clearGhost();
   ghost_ = new AIS_Shape(s);
   ghost_->SetDisplayMode(AIS_Shaded);
@@ -425,12 +442,14 @@ void Viewer::setGhost(const TopoDS_Shape& s, const QColor& c, bool hole) {
   ctx_->Erase(ghost_, false);
 }
 void Viewer::moveGhost(const gp_Trsf& t) {
+  useGl();
   if (ghost_.IsNull()) return;
   if (!ctx_->IsDisplayed(ghost_)) ctx_->Display(ghost_, AIS_Shaded, -1, false);
   ctx_->SetLocation(ghost_, TopLoc_Location(t));
   redraw();
 }
 void Viewer::clearGhost() {
+  useGl();
   if (!ghost_.IsNull()) { ctx_->Remove(ghost_, false); ghost_.Nullify(); redraw(); }
 }
 
@@ -440,6 +459,7 @@ void Viewer::setGizmo(const QString& mode) {
 }
 
 void Viewer::refreshGizmo() {
+  useGl();
   if (!manip_.IsNull()) { manip_->Detach(); ctx_->Remove(manip_, false); manip_.Nullify(); }
   App& A = App::I();
   if (gizmoMode_.isEmpty() || A.sel.isEmpty()) { redraw(); return; }
@@ -464,6 +484,61 @@ void Viewer::refreshGizmo() {
   redraw();
 }
 
+void Viewer::startSubPick(const TopoDS_Shape& base, bool faces, std::function<void(const TopoDS_Shape&)> onPick) {
+  useGl();
+  stopSubPick();
+  setGizmo("");
+  subFaces_ = faces;
+  subPick_ = onPick;
+  for (const auto& s : shapes_) ctx_->Deactivate(s);
+  subBase_ = new AIS_Shape(base);
+  subBase_->SetDisplayMode(AIS_WireFrame);
+  Handle(Prs3d_LineAspect) thin = new Prs3d_LineAspect(Quantity_Color(1, 1, 1, Quantity_TOC_sRGB), Aspect_TOL_SOLID, 1.0);
+  for (const Handle(Prs3d_Drawer)& d : {subBase_->Attributes()}) { d->SetWireAspect(thin); d->SetLineAspect(thin); d->SetFreeBoundaryAspect(thin); d->SetUnFreeBoundaryAspect(thin); d->SetSeenLineAspect(thin); }
+  Handle(Prs3d_Drawer) hot = new Prs3d_Drawer();
+  hot->SetColor(qcolor(Settings::get().accent.lighter(125)));
+  hot->SetZLayer(Graphic3d_ZLayerId_Top);
+  hot->SetDisplayMode(AIS_WireFrame);
+  Handle(Prs3d_LineAspect) thick = new Prs3d_LineAspect(qcolor(Settings::get().accent.lighter(125)), Aspect_TOL_SOLID, 4.0);
+  hot->SetWireAspect(thick); hot->SetLineAspect(thick); hot->SetFreeBoundaryAspect(thick); hot->SetUnFreeBoundaryAspect(thick); hot->SetSeenLineAspect(thick);
+  subBase_->SetDynamicHilightAttributes(hot);
+  // faces stay active in edge mode: they hide the edges behind them, and clicking one takes its whole outline
+  ctx_->Display(subBase_, AIS_WireFrame, AIS_Shape::SelectionMode(TopAbs_FACE), false);
+  if (!faces) ctx_->Activate(subBase_, AIS_Shape::SelectionMode(TopAbs_EDGE));
+  redraw();
+}
+
+void Viewer::setPicked(const QVector<TopoDS_Shape>& shapes) {
+  useGl();
+  if (!subMarks_.IsNull()) { ctx_->Remove(subMarks_, false); subMarks_.Nullify(); }
+  if (!shapes.isEmpty()) {
+    BRep_Builder bb;
+    TopoDS_Compound all;
+    bb.MakeCompound(all);
+    for (const auto& s : shapes) bb.Add(all, s);
+    subMarks_ = new AIS_Shape(all);
+    const Quantity_Color c = qcolor(Settings::get().accent);
+    subMarks_->SetColor(c);
+    subMarks_->SetWidth(4.0);
+    subMarks_->SetZLayer(Graphic3d_ZLayerId_Top);
+    if (subFaces_) subMarks_->SetTransparency(0.45);
+    ctx_->Display(subMarks_, subFaces_ ? AIS_Shaded : AIS_WireFrame, -1, false);
+  }
+  redraw();
+}
+
+void Viewer::stopSubPick() {
+  useGl();
+  if (subBase_.IsNull()) return;
+  setPicked({});
+  ctx_->ClearDetected(false);
+  ctx_->Remove(subBase_, false);
+  subBase_.Nullify();
+  subPick_ = nullptr;
+  for (const auto& s : shapes_) if (ctx_->IsDisplayed(s)) ctx_->Activate(s, 0);
+  redraw();
+}
+
 QImage Viewer::screenshot() { return grabFramebuffer(); }
 
 // ---------- input ----------
@@ -478,12 +553,23 @@ void Viewer::passMove(QMouseEvent* e) {
 }
 
 void Viewer::mousePressEvent(QMouseEvent* e) {
+  useGl();
   setFocus();
   pressPos_ = e->position().toPoint();
   pressButton_ = e->button();
   if (drag_ == Drag::View) { passPress(e); return; }  // second button during a view drag
   if (auto fn = toolPress; fn && fn(e)) { drag_ = Drag::Tool; return; }
-  if (e->button() == Qt::LeftButton && !(e->modifiers() & Qt::AltModifier)) {
+  if (!subBase_.IsNull() && e->button() == Qt::LeftButton && !(e->modifiers() & Qt::AltModifier)) {
+    const Graphic3d_Vec2i p = dev(pressPos_);
+    ctx_->MoveTo(p.x(), p.y(), view_, false);
+    Handle(StdSelect_BRepOwner) o = ctx_->HasDetected() ? Handle(StdSelect_BRepOwner)::DownCast(ctx_->DetectedOwner()) : Handle(StdSelect_BRepOwner)();
+    if (!o.IsNull() && o->HasShape() && o->Selectable() == subBase_) {
+      drag_ = Drag::Tool;
+      auto fn = subPick_;
+      if (fn) fn(o->Shape());
+      return;
+    }
+  } else if (e->button() == Qt::LeftButton && !(e->modifiers() & Qt::AltModifier)) {
     Graphic3d_Vec2i p = dev(pressPos_);
     ctx_->MoveTo(p.x(), p.y(), view_, false);
     if (!manip_.IsNull() && manip_->HasActiveMode()) {
@@ -520,6 +606,7 @@ void Viewer::dragBodiesTo(const QPoint& pos) {
 }
 
 void Viewer::mouseMoveEvent(QMouseEvent* e) {
+  useGl();
   QPoint pos = e->position().toPoint();
   switch (drag_) {
     case Drag::Tool:
@@ -579,6 +666,7 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
 }
 
 void Viewer::mouseReleaseEvent(QMouseEvent* e) {
+  useGl();
   QPoint pos = e->position().toPoint();
   Drag d = drag_;
   if (e->buttons() == Qt::NoButton) drag_ = Drag::None;

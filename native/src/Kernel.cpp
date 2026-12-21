@@ -460,13 +460,16 @@ void Kernel::evalFeature(const QJsonObject& f, State& st, const QJsonObject& loo
     auto faces = matchFaces(b.shape, refs);
     TopTools_ListOfShape rm;
     for (const auto& fc : faces) rm.Append(fc);
-    BRepOffsetAPI_MakeThickSolid mk;
-    mk.MakeThickSolidByJoin(b.shape, rm, -t, 1e-3);
-    mk.Build();
-    TopoDS_Shape s = mk.IsDone() ? mk.Shape() : TopoDS_Shape();
+    TopoDS_Shape s;
+    try {
+      BRepOffsetAPI_MakeThickSolid mk;
+      mk.MakeThickSolidByJoin(b.shape, rm, -t, 1e-3);
+      mk.Build();
+      if (mk.IsDone()) s = mk.Shape();
+    } catch (const Standard_Failure&) { s.Nullify(); }  // reported below with a tip
     double v0 = props(b.shape).volume, v1 = s.IsNull() ? 0 : props(s).volume;
     if (s.IsNull() || !(v1 > 0) || std::fabs(v1 - v0) < std::max(1e-6, v0 * 1e-6) || countSub(s, TopAbs_SHELL) > 1)
-      fail("The shell could not be made here. Tip: shell first and round the edges after, or try a thinner wall.");
+      fail("The shell could not be made here. The wall has to be thinner than any rounded edge. Try a thinner wall, or shell first and round the edges after.");
     bodies.set(bid, b.withShape(s));
   } else if (type == "draft") {
     QString bid = f.value("body").toString();
@@ -650,6 +653,45 @@ RebuildOut Kernel::rebuild(const QJsonArray& feats, const QJsonObject& look) {
 TopoDS_Shape Kernel::bodyShape(const QString& id) const {
   if (cache_.isEmpty() || !cache_.last().st.bodies.contains(id)) return TopoDS_Shape();
   return cache_.last().st.bodies.get(id).shape;
+}
+
+TopoDS_Shape Kernel::bodyShapeAfter(const QString& featureId, const QString& bodyId) const {
+  for (const auto& c : cache_)
+    if (c.status.id == featureId) return c.st.bodies.contains(bodyId) ? c.st.bodies.get(bodyId).shape : TopoDS_Shape();
+  return TopoDS_Shape();
+}
+
+QJsonObject Kernel::edgeRef(const TopoDS_Shape& edge) {
+  BRepAdaptor_Curve c(TopoDS::Edge(edge));
+  gp_Pnt p = c.Value(0.5 * (c.FirstParameter() + c.LastParameter()));
+  return QJsonObject{{"mid", QJsonArray{p.X(), p.Y(), p.Z()}}, {"type", curveTypeName(c.GetType())}};
+}
+
+QJsonObject Kernel::faceRef(const TopoDS_Shape& body, const TopoDS_Shape& face) {
+  for (const auto& f : faceInfos(body))
+    if (f.face.IsSame(face)) return QJsonObject{{"c", QJsonArray{f.c.X(), f.c.Y(), f.c.Z()}}, {"n", QJsonArray{f.n.X(), f.n.Y(), f.n.Z()}}};
+  return {};
+}
+
+QVector<TopoDS_Shape> Kernel::findEdges(const TopoDS_Shape& body, const QJsonArray& refs) {
+  QVector<TopoDS_Shape> out;
+  for (const auto& e : matchEdges(body, refs)) out.push_back(e);
+  return out;
+}
+QVector<TopoDS_Shape> Kernel::findFaces(const TopoDS_Shape& body, const QJsonArray& refs) {
+  QVector<TopoDS_Shape> out;
+  for (const auto& f : matchFaces(body, refs)) out.push_back(f);
+  return out;
+}
+QVector<TopoDS_Shape> Kernel::edgesOfFace(const TopoDS_Shape& face) {
+  QVector<TopoDS_Shape> out;
+  TopTools_IndexedMapOfShape map;
+  TopExp::MapShapes(face, TopAbs_EDGE, map);
+  for (int i = 1; i <= map.Extent(); i++) {
+    const TopoDS_Edge& e = TopoDS::Edge(map(i));
+    if (!BRep_Tool::Degenerated(e) && !BRep_Tool::IsClosed(e, TopoDS::Face(face))) out.push_back(e);
+  }
+  return out;
 }
 
 int Kernel::addStepFile(const QString& key, const QByteArray& text, QString* err) {
