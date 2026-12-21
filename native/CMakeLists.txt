@@ -14,6 +14,7 @@ set(SOURCES
   src/Expr.cpp
   src/Kernel.cpp
   src/Doc.cpp
+  src/GlBridge.cpp
   src/Viewer.cpp
   src/MainWindow.cpp
   src/Settings.cpp

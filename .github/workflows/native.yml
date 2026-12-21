@@ -112,7 +112,8 @@ jobs:
         shell: bash
         run: |
           xvfb-run -a -s "-screen 0 1600x1000x24" env LIBGL_ALWAYS_SOFTWARE=1 APPIMAGE_EXTRACT_AND_RUN=1 \
-            ./ForgeCAD-native-linux-${{ matrix.arch }}.AppImage --selftest "$PWD/selftest" || echo "selftest exit $?"
+            ./ForgeCAD-native-linux-${{ matrix.arch }}.AppImage --selftest "$PWD/selftest" > selftest.log 2>&1 || echo "selftest exit $?" >> selftest.log
+          tail -40 selftest.log
           cat selftest/report.txt || true
           grep -q "RESULT PASS" selftest/report.txt
       - name: Upload
@@ -124,6 +125,7 @@ jobs:
           for f in ForgeCAD-native-linux-$a.AppImage ForgeCAD-native-linux-$a.tar.gz; do [ -f "$f" ] && files+=("$f"); done
           [ -f selftest/report.txt ] && cp selftest/report.txt report-linux-$a.txt && files+=(report-linux-$a.txt)
           [ -f selftest/window.png ] && cp selftest/window.png screenshot-linux-$a.png && files+=(screenshot-linux-$a.png)
+          [ -f selftest.log ] && cp selftest.log selftest-linux-$a.log && files+=(selftest-linux-$a.log)
           [ -f build.log ] && cp build.log build-linux-$a.log && files+=(build-linux-$a.log)
           [ ${#files[@]} -gt 0 ] && gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
 
@@ -157,11 +159,14 @@ jobs:
           (cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build) 2>&1 | tee build.log
       - name: Package
         shell: bash -el {0}
-        run: bash native/ci/package_macos.sh build ForgeCAD-native-mac-${{ matrix.tag }}.zip
+        run: |
+          set -o pipefail
+          bash native/ci/package_macos.sh build ForgeCAD-native-mac-${{ matrix.tag }}.zip 2>&1 | tee package.log
       - name: Self test
         shell: bash
         run: |
-          ./build/ForgeCAD.app/Contents/MacOS/ForgeCAD --selftest "$PWD/selftest" || echo "selftest exit $?"
+          ./build/ForgeCAD.app/Contents/MacOS/ForgeCAD --selftest "$PWD/selftest" > selftest.log 2>&1 || echo "selftest exit $?" >> selftest.log
+          tail -40 selftest.log
           cat selftest/report.txt || true
           grep -q "RESULT PASS" selftest/report.txt
       - name: Upload
@@ -173,5 +178,7 @@ jobs:
           [ -f ForgeCAD-native-mac-$t.zip ] && files+=(ForgeCAD-native-mac-$t.zip)
           [ -f selftest/report.txt ] && cp selftest/report.txt report-mac-$t.txt && files+=(report-mac-$t.txt)
           [ -f selftest/window.png ] && cp selftest/window.png screenshot-mac-$t.png && files+=(screenshot-mac-$t.png)
+          [ -f package.log ] && cp package.log package-mac-$t.log && files+=(package-mac-$t.log)
+          [ -f selftest.log ] && cp selftest.log selftest-mac-$t.log && files+=(selftest-mac-$t.log)
           [ -f build.log ] && cp build.log build-mac-$t.log && files+=(build-mac-$t.log)
           [ ${#files[@]} -gt 0 ] && gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber

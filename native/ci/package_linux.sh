@@ -46,6 +46,25 @@ for so in "$APPDIR"/usr/plugins/platforms/*.so "$APPDIR"/usr/plugins/xcbglintegr
   [ -f "$so" ] || continue
   "$TOOLS/linuxdeploy-$ARCH.AppImage" --appdir "$APPDIR" -l "$so" >/dev/null 2>&1 || true
 done
+# The build needs a newer C++ runtime than some systems have (Ubuntu 22.04, Raspberry Pi OS 12).
+# Ship it, but use it only when the system copy is older: graphics drivers need the newest one.
+RT="$APPDIR/usr/optional/runtime"
+mkdir -p "$RT"
+cp -L "$CONDA_PREFIX/lib/libstdc++.so.6" "$CONDA_PREFIX/lib/libgcc_s.so.1" "$RT/"
+rm -f "$APPDIR/AppRun" "$APPDIR/AppRun.wrapped"
+cat > "$APPDIR/AppRun" <<'RUN'
+#!/bin/bash
+HERE="$(dirname "$(readlink -f "$0")")"
+RT="$HERE/usr/optional/runtime"
+newest() { grep -aoE 'GLIBCXX_3\.4\.[0-9]+' "$1" 2>/dev/null | sort -V | tail -1; }
+SYS="$( (/sbin/ldconfig -p || ldconfig -p) 2>/dev/null | grep -E 'libstdc\+\+\.so\.6 .*(x86-64|AArch64)' | head -1 | sed 's/.*=> //')"
+OURS="$(newest "$RT/libstdc++.so.6")"
+if [ -z "$SYS" ] || [ "$(printf '%s\n%s\n' "$(newest "$SYS")" "$OURS" | sort -V | tail -1)" != "$(newest "$SYS")" ]; then
+  export LD_LIBRARY_PATH="$RT${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+exec "$HERE/usr/bin/ForgeCAD" "$@"
+RUN
+chmod +x "$APPDIR/AppRun"
 ARCH="$ARCH" "$TOOLS/appimagetool-$ARCH.AppImage" "$APPDIR" "$NAME.AppImage"
 tar -czf "$NAME.tar.gz" -C "$PWD" AppDir
 ls -la "$NAME.AppImage" "$NAME.tar.gz"

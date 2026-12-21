@@ -1,12 +1,6 @@
-#ifdef _WIN32
-// first, before OpenCascade headers pull in a cut-down windows.h without the GDI calls used below
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include "Viewer.h"
 #include "Doc.h"
+#include "GlBridge.h"
 #include "Settings.h"
 
 #include <QApplication>
@@ -18,19 +12,12 @@
 #include <cmath>
 
 #include <AIS_AnimationCamera.hxx>
-#include <Aspect_DisplayConnection.hxx>
-#include <Aspect_NeutralWindow.hxx>
 #include <BRepBndLib.hxx>
 #include <Graphic3d_ArrayOfSegments.hxx>
 #include <Graphic3d_ArrayOfTriangles.hxx>
 #include <Graphic3d_AspectFillArea3d.hxx>
 #include <Graphic3d_AspectLine3d.hxx>
 #include <Graphic3d_TransformPers.hxx>
-#include <OpenGl_Context.hxx>
-#include <OpenGl_FrameBuffer.hxx>
-#include <OpenGl_GraphicDriver.hxx>
-#include <OpenGl_View.hxx>
-#include <OpenGl_Window.hxx>
 #include <Prs3d_Drawer.hxx>
 #include <Prs3d_LineAspect.hxx>
 #include <Prs3d_ShadingAspect.hxx>
@@ -44,20 +31,6 @@
 
 namespace {
 Quantity_Color qcolor(const QColor& c) { return Quantity_Color(c.redF(), c.greenF(), c.blueF(), Quantity_TOC_sRGB); }
-
-class QtFrameBuffer : public OpenGl_FrameBuffer {
-  DEFINE_STANDARD_RTTI_INLINE(QtFrameBuffer, OpenGl_FrameBuffer)
- public:
-  void BindBuffer(const Handle(OpenGl_Context)& ctx) override {
-    OpenGl_FrameBuffer::BindBuffer(ctx);
-    ctx->SetFrameBufferSRGB(true, false);
-  }
-  void BindDrawBuffer(const Handle(OpenGl_Context)& ctx) override {
-    OpenGl_FrameBuffer::BindDrawBuffer(ctx);
-    ctx->SetFrameBufferSRGB(true, false);
-  }
-  void BindReadBuffer(const Handle(OpenGl_Context)& ctx) override { OpenGl_FrameBuffer::BindReadBuffer(ctx); }
-};
 
 Aspect_VKeyMouse mouseButtons(Qt::MouseButtons b) {
   Aspect_VKeyMouse k = Aspect_VKeyMouse_NONE;
@@ -133,12 +106,7 @@ class PlateObj : public AIS_InteractiveObject {
 };
 
 Viewer::Viewer(QWidget* parent) : QOpenGLWidget(parent) {
-  Handle(Aspect_DisplayConnection) disp = new Aspect_DisplayConnection();
-  Handle(OpenGl_GraphicDriver) driver = new OpenGl_GraphicDriver(disp, false);
-  driver->ChangeOptions().buffersNoSwap = true;
-  driver->ChangeOptions().buffersOpaqueAlpha = true;
-  driver->ChangeOptions().useSystemBuffer = false;
-  viewer_ = new V3d_Viewer(driver);
+  viewer_ = new V3d_Viewer(GlBridge::makeDriver());
   Handle(V3d_DirectionalLight) sun = new V3d_DirectionalLight(gp_Dir(-0.35, 0.45, -1), Quantity_NOC_WHITE);
   sun->SetHeadlight(Standard_False);
   sun->SetIntensity(1.1f);
@@ -210,7 +178,6 @@ Viewer::Viewer(QWidget* parent) : QOpenGLWidget(parent) {
 
 Viewer::~Viewer() {
   makeCurrent();
-  Handle(Aspect_DisplayConnection) disp = viewer_->Driver()->GetDisplayConnection();
   ctx_->RemoveAll(false);
   ctx_.Nullify();
   view_->Remove();
@@ -224,25 +191,12 @@ Graphic3d_Vec2i Viewer::dev(const QPoint& p) const {
   return Graphic3d_Vec2i(int(p.x() * r), int(p.y() * r));
 }
 
+// Always hand over the top-level window: winId() of this widget would split off a native child
+// window and blank everything around it.
 void Viewer::initializeGL() {
-  const Graphic3d_Vec2i size(int(width() * devicePixelRatioF()), int(height() * devicePixelRatioF()));
-  Aspect_Drawable win = (Aspect_Drawable)window()->winId();  // the top-level window: winId() here would split off a native child and blank the rest
-#ifdef _WIN32
-  HDC dc = wglGetCurrentDC();
-  win = (Aspect_Drawable)WindowFromDC(dc);
-#endif
-  Handle(OpenGl_Context) glCtx = new OpenGl_Context();
-  if (!glCtx->Init(coreProfile_)) {
-    glOk_ = false;
-    return;
-  }
-  glOk_ = true;
-  Handle(Aspect_NeutralWindow) w = Handle(Aspect_NeutralWindow)::DownCast(view_->Window());
-  bool first = w.IsNull();
-  if (first) { w = new Aspect_NeutralWindow(); w->SetVirtual(true); }
-  w->SetNativeHandle(win);
-  w->SetSize(size.x(), size.y());
-  view_->SetWindow(w, glCtx->RenderingContext());
+  bool first = false;
+  glOk_ = GlBridge::attach(view_, (Aspect_Drawable)window()->winId(), int(width() * devicePixelRatioF()), int(height() * devicePixelRatioF()), coreProfile_, first);
+  if (!glOk_) return;
   if (first) {
     applySettings();
     ctx_->Display(plate_, 0, -1, false);
@@ -260,21 +214,8 @@ void Viewer::paintGL() {
     p.drawText(rect(), Qt::AlignCenter, "OpenGL 3.3 is not available on this computer, so the 3D view cannot start.\nUpdate the graphics driver and try again.");
     return;
   }
-  Aspect_Drawable win = (Aspect_Drawable)window()->winId();  // the top-level window: winId() here would split off a native child and blank the rest
-#ifdef _WIN32
-  HDC dc = wglGetCurrentDC();
-  win = (Aspect_Drawable)WindowFromDC(dc);
-#endif
-  if (view_->Window()->NativeHandle() != win) { initializeGL(); return; }
-  Handle(OpenGl_Context) glCtx = ((OpenGl_View*)view_->View().get())->GlWindow()->GetGlContext();
-  Handle(OpenGl_FrameBuffer) fbo = glCtx->DefaultFrameBuffer();
-  if (fbo.IsNull()) { fbo = new QtFrameBuffer(); glCtx->SetDefaultFrameBuffer(fbo); }
-  if (!fbo->InitWrapper(glCtx)) { fbo.Nullify(); return; }
-  Graphic3d_Vec2i oldSize;
-  Handle(Aspect_NeutralWindow) w = Handle(Aspect_NeutralWindow)::DownCast(view_->Window());
-  w->Size(oldSize.x(), oldSize.y());
-  Graphic3d_Vec2i newSize = fbo->GetVPSize();
-  if (newSize != oldSize) { w->SetSize(newSize.x(), newSize.y()); view_->MustBeResized(); view_->Invalidate(); }
+  if (GlBridge::needsAttach(view_, (Aspect_Drawable)window()->winId())) { initializeGL(); return; }
+  if (!GlBridge::beginFrame(view_)) return;
   view_->InvalidateImmediate();
   FlushViewEvents(ctx_, view_, true);
 }
