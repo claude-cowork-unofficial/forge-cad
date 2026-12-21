@@ -3,3 +3,6 @@ dist/
 win/out/
 win/bin/
 win/obj/
+native/build/
+linux-tools/
+AppDir/

@@ -81,3 +81,17 @@ dotnet build -c Release -o out   # makes out/ForgeCAD.exe with dist/ embedded
 ## Third-party software
 
 See `NOTICES.md`.
+
+## Native version (C++, no web engine)
+
+`native/` is a ground-up native rewrite: C++17 with Qt 6 Widgets for the window and
+OpenCascade for both the geometry and the 3D view. It opens the same `.forgecad` project
+files. GitHub Actions builds it for Windows x64, Linux x64 and arm64 (AppImage) and macOS
+(Apple Silicon and Intel), runs a self test on each, and publishes the results on the
+`native-latest` release. See `native/DESIGN.md` for the roadmap.
+
+Build it yourself:
+
+    cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build native/build
+    native/build/ForgeCAD --selftest /tmp/forge-selftest

@@ -1,0 +1,686 @@
+#include "Viewer.h"
+#include "Doc.h"
+#include "Settings.h"
+
+#include <QApplication>
+#include <QMouseEvent>
+#include <QNativeGestureEvent>
+#include <QPainter>
+#include <QSurfaceFormat>
+#include <QWheelEvent>
+#include <cmath>
+
+#include <AIS_AnimationCamera.hxx>
+#include <Aspect_DisplayConnection.hxx>
+#include <Aspect_NeutralWindow.hxx>
+#include <BRepBndLib.hxx>
+#include <Graphic3d_ArrayOfSegments.hxx>
+#include <Graphic3d_ArrayOfTriangles.hxx>
+#include <Graphic3d_AspectFillArea3d.hxx>
+#include <Graphic3d_AspectLine3d.hxx>
+#include <Graphic3d_TransformPers.hxx>
+#include <OpenGl_Context.hxx>
+#include <OpenGl_FrameBuffer.hxx>
+#include <OpenGl_GraphicDriver.hxx>
+#include <OpenGl_View.hxx>
+#include <OpenGl_Window.hxx>
+#include <Prs3d_Drawer.hxx>
+#include <Prs3d_LineAspect.hxx>
+#include <Prs3d_ShadingAspect.hxx>
+#include <SelectMgr_EntityOwner.hxx>
+#include <StdSelect_ViewerSelector3d.hxx>
+#include <gp_Pln.hxx>
+#include <IntAna_IntConicQuad.hxx>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+namespace {
+Quantity_Color qcolor(const QColor& c) { return Quantity_Color(c.redF(), c.greenF(), c.blueF(), Quantity_TOC_sRGB); }
+
+class QtFrameBuffer : public OpenGl_FrameBuffer {
+  DEFINE_STANDARD_RTTI_INLINE(QtFrameBuffer, OpenGl_FrameBuffer)
+ public:
+  void BindBuffer(const Handle(OpenGl_Context)& ctx) override {
+    OpenGl_FrameBuffer::BindBuffer(ctx);
+    ctx->SetFrameBufferSRGB(true, false);
+  }
+  void BindDrawBuffer(const Handle(OpenGl_Context)& ctx) override {
+    OpenGl_FrameBuffer::BindDrawBuffer(ctx);
+    ctx->SetFrameBufferSRGB(true, false);
+  }
+  void BindReadBuffer(const Handle(OpenGl_Context)& ctx) override { OpenGl_FrameBuffer::BindReadBuffer(ctx); }
+};
+
+Aspect_VKeyMouse mouseButtons(Qt::MouseButtons b) {
+  Aspect_VKeyMouse k = Aspect_VKeyMouse_NONE;
+  if (b & Qt::LeftButton) k |= Aspect_VKeyMouse_LeftButton;
+  if (b & Qt::MiddleButton) k |= Aspect_VKeyMouse_MiddleButton;
+  if (b & Qt::RightButton) k |= Aspect_VKeyMouse_RightButton;
+  return k;
+}
+Aspect_VKeyFlags keyFlags(Qt::KeyboardModifiers m) {
+  Aspect_VKeyFlags f = Aspect_VKeyFlags_NONE;
+  if (m & Qt::ShiftModifier) f |= Aspect_VKeyFlags_SHIFT;
+  if (m & Qt::ControlModifier) f |= Aspect_VKeyFlags_CTRL;
+  if (m & Qt::AltModifier) f |= Aspect_VKeyFlags_ALT;
+  if (m & Qt::MetaModifier) f |= Aspect_VKeyFlags_META;
+  return f;
+}
+double snapTo(double v, double step) { return step > 0 ? std::round(v / step) * step : v; }
+}  // namespace
+
+// Tinkercad-style build plate: translucent square with minor/major grid lines and axis marks.
+class PlateObj : public AIS_InteractiveObject {
+  DEFINE_STANDARD_RTTI_INLINE(PlateObj, AIS_InteractiveObject)
+ public:
+  double size = 300, minor = 10;
+  int every = 5;
+  bool dark = true;
+  void Compute(const Handle(PrsMgr_PresentationManager)&, const Handle(Prs3d_Presentation)& prs, const Standard_Integer) override {
+    const double P = size / 2;
+    Handle(Graphic3d_ArrayOfTriangles) quad = new Graphic3d_ArrayOfTriangles(4, 6);
+    quad->AddVertex(gp_Pnt(-P, -P, -0.02)); quad->AddVertex(gp_Pnt(P, -P, -0.02));
+    quad->AddVertex(gp_Pnt(P, P, -0.02)); quad->AddVertex(gp_Pnt(-P, P, -0.02));
+    quad->AddEdges(1, 2, 3); quad->AddEdges(1, 3, 4);
+    Handle(Graphic3d_AspectFillArea3d) fill = new Graphic3d_AspectFillArea3d();
+    fill->SetInteriorStyle(Aspect_IS_SOLID);
+    fill->SetShadingModel(Graphic3d_TypeOfShadingModel_Unlit);
+    fill->SetInteriorColor(Quantity_ColorRGBA(Quantity_Color(0.61, 0.78, 0.95, Quantity_TOC_sRGB), 0.3f));
+    fill->SetAlphaMode(Graphic3d_AlphaMode_Blend);
+    fill->SetFaceCulling(Graphic3d_TypeOfBackfacingModel_DoubleSided);
+    fill->SetPolygonOffsets(Aspect_POM_Fill, 1.0f, 1.0f);
+    Handle(Graphic3d_Group) g = prs->NewGroup();
+    g->SetGroupPrimitivesAspect(fill);
+    g->AddPrimitiveArray(quad);
+
+    int n = std::max(1, int(std::floor(P / minor)));
+    Handle(Graphic3d_ArrayOfSegments) mi = new Graphic3d_ArrayOfSegments(8 * n + 8), ma = new Graphic3d_ArrayOfSegments(8 * n + 8);
+    for (int i = -n; i <= n; i++) {
+      double v = i * minor;
+      if (i == 0) continue;
+      auto arr = (i % every == 0) ? ma : mi;
+      arr->AddVertex(gp_Pnt(v, -P, 0)); arr->AddVertex(gp_Pnt(v, P, 0));
+      arr->AddVertex(gp_Pnt(-P, v, 0)); arr->AddVertex(gp_Pnt(P, v, 0));
+    }
+    ma->AddVertex(gp_Pnt(-P, 0, 0)); ma->AddVertex(gp_Pnt(0, 0, 0));
+    ma->AddVertex(gp_Pnt(0, -P, 0)); ma->AddVertex(gp_Pnt(0, 0, 0));
+    for (auto [arr, col, w] : {std::tuple(mi, Quantity_Color(0.36, 0.56, 0.77, Quantity_TOC_sRGB), 1.0f),
+                               std::tuple(ma, Quantity_Color(0.18, 0.42, 0.66, Quantity_TOC_sRGB), 1.4f)}) {
+      Handle(Graphic3d_Group) lg = prs->NewGroup();
+      lg->SetGroupPrimitivesAspect(new Graphic3d_AspectLine3d(col, Aspect_TOL_SOLID, w));
+      lg->AddPrimitiveArray(arr);
+    }
+    // red X and green Y axis marks
+    Handle(Graphic3d_ArrayOfSegments) ax = new Graphic3d_ArrayOfSegments(2), ay = new Graphic3d_ArrayOfSegments(2);
+    ax->AddVertex(gp_Pnt(0, 0, 0.01)); ax->AddVertex(gp_Pnt(P, 0, 0.01));
+    ay->AddVertex(gp_Pnt(0, 0, 0.01)); ay->AddVertex(gp_Pnt(0, P, 0.01));
+    Handle(Graphic3d_Group) gx = prs->NewGroup();
+    gx->SetGroupPrimitivesAspect(new Graphic3d_AspectLine3d(Quantity_Color(0.9, 0.28, 0.3, Quantity_TOC_sRGB), Aspect_TOL_SOLID, 2.0f));
+    gx->AddPrimitiveArray(ax);
+    Handle(Graphic3d_Group) gy = prs->NewGroup();
+    gy->SetGroupPrimitivesAspect(new Graphic3d_AspectLine3d(Quantity_Color(0.19, 0.64, 0.42, Quantity_TOC_sRGB), Aspect_TOL_SOLID, 2.0f));
+    gy->AddPrimitiveArray(ay);
+  }
+  void ComputeSelection(const Handle(SelectMgr_Selection)&, const Standard_Integer) override {}
+};
+
+Viewer::Viewer(QWidget* parent) : QOpenGLWidget(parent) {
+  Handle(Aspect_DisplayConnection) disp = new Aspect_DisplayConnection();
+  Handle(OpenGl_GraphicDriver) driver = new OpenGl_GraphicDriver(disp, false);
+  driver->ChangeOptions().buffersNoSwap = true;
+  driver->ChangeOptions().buffersOpaqueAlpha = true;
+  driver->ChangeOptions().useSystemBuffer = false;
+  viewer_ = new V3d_Viewer(driver);
+  viewer_->SetDefaultLights();
+  viewer_->SetLightOn();
+  viewer_->SetDefaultViewProj(V3d_XposYnegZpos);
+  ctx_ = new AIS_InteractiveContext(viewer_);
+  ctx_->SetAutomaticHilight(Standard_True);
+  ctx_->SetPixelTolerance(4);
+
+  view_ = viewer_->CreateView();
+  view_->SetImmediateUpdate(false);
+  view_->ChangeRenderingParams().NbMsaaSamples = 4;
+  view_->ChangeRenderingParams().ToShowStats = false;
+  view_->Camera()->SetUp(gp_Dir(0, 0, 1));
+
+  cube_ = new AIS_ViewCube();
+  cube_->SetSize(52);
+  cube_->SetFontHeight(11);
+  cube_->SetBoxColor(Quantity_Color(0.91, 0.93, 0.96, Quantity_TOC_sRGB));
+  cube_->SetTransformPersistence(new Graphic3d_TransformPers(Graphic3d_TMF_TriedronPers, Aspect_TOTP_RIGHT_UPPER, Graphic3d_Vec2i(82, 82)));
+  cube_->SetViewAnimation(ViewAnimation());
+  cube_->SetFixedAnimationLoop(false);
+  cube_->SetAutoStartAnimation(true);
+  cube_->SetResetCamera(true);
+  cube_->SetDrawAxes(false);
+
+  plate_ = new PlateObj();
+
+  // hover and selection look
+  Handle(Prs3d_Drawer) hov = ctx_->HighlightStyle(Prs3d_TypeOfHighlight_Dynamic);
+  hov->SetColor(qcolor(Settings::get().accent.lighter(115)));
+  hov->SetDisplayMode(AIS_WireFrame);
+  hov->SetZLayer(Graphic3d_ZLayerId_Top);
+  Handle(Prs3d_Drawer) hovLocal = ctx_->HighlightStyle(Prs3d_TypeOfHighlight_LocalDynamic);
+  hovLocal->SetColor(qcolor(Settings::get().accent));
+
+  SetLockOrbitZUp(true);
+  SetRotationMode(AIS_RotationMode_PickLast);
+  SetShowRotateCenter(false);
+  SetShowPanAnchorPoint(false);
+  SetAllowDragging(false);
+  ChangeMouseSelectionSchemes().Clear();
+  ChangeMouseSelectionSchemes().Bind(Aspect_VKeyMouse_LeftButton, AIS_SelectionScheme_Replace);
+
+  setMouseTracking(true);
+  setFocusPolicy(Qt::StrongFocus);
+  setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
+  QSurfaceFormat fmt;
+  fmt.setDepthBufferSize(24);
+  fmt.setStencilBufferSize(8);
+#ifdef __APPLE__
+  fmt.setVersion(4, 1);
+  fmt.setProfile(QSurfaceFormat::CoreProfile);
+  coreProfile_ = true;
+#else
+  fmt.setVersion(3, 3);
+  fmt.setProfile(QSurfaceFormat::CoreProfile);
+  coreProfile_ = true;
+#endif
+  setFormat(fmt);
+  applyMouseMap();
+}
+
+Viewer::~Viewer() {
+  makeCurrent();
+  Handle(Aspect_DisplayConnection) disp = viewer_->Driver()->GetDisplayConnection();
+  ctx_->RemoveAll(false);
+  ctx_.Nullify();
+  view_->Remove();
+  view_.Nullify();
+  viewer_.Nullify();
+  doneCurrent();
+}
+
+Graphic3d_Vec2i Viewer::dev(const QPoint& p) const {
+  const double r = devicePixelRatioF();
+  return Graphic3d_Vec2i(int(p.x() * r), int(p.y() * r));
+}
+
+void Viewer::initializeGL() {
+  const Graphic3d_Vec2i size(int(width() * devicePixelRatioF()), int(height() * devicePixelRatioF()));
+  Aspect_Drawable win = (Aspect_Drawable)winId();
+#ifdef _WIN32
+  HDC dc = wglGetCurrentDC();
+  win = (Aspect_Drawable)WindowFromDC(dc);
+#endif
+  Handle(OpenGl_Context) glCtx = new OpenGl_Context();
+  if (!glCtx->Init(coreProfile_)) {
+    glOk_ = false;
+    return;
+  }
+  glOk_ = true;
+  Handle(Aspect_NeutralWindow) w = Handle(Aspect_NeutralWindow)::DownCast(view_->Window());
+  bool first = w.IsNull();
+  if (first) { w = new Aspect_NeutralWindow(); w->SetVirtual(true); }
+  w->SetNativeHandle(win);
+  w->SetSize(size.x(), size.y());
+  view_->SetWindow(w, glCtx->RenderingContext());
+  if (first) {
+    applySettings();
+    ctx_->Display(plate_, 0, -1, false);
+    ctx_->Display(cube_, 0, 0, false);
+    homeView();
+    syncBodies();
+  }
+}
+
+void Viewer::paintGL() {
+  if (!glOk_ || view_->Window().IsNull()) {
+    QPainter p(this);
+    p.fillRect(rect(), QColor("#2a2f36"));
+    p.setPen(Qt::white);
+    p.drawText(rect(), Qt::AlignCenter, "OpenGL 3.3 is not available on this computer, so the 3D view cannot start.\nUpdate the graphics driver and try again.");
+    return;
+  }
+  Aspect_Drawable win = (Aspect_Drawable)winId();
+#ifdef _WIN32
+  HDC dc = wglGetCurrentDC();
+  win = (Aspect_Drawable)WindowFromDC(dc);
+#endif
+  if (view_->Window()->NativeHandle() != win) { initializeGL(); return; }
+  Handle(OpenGl_Context) glCtx = ((OpenGl_View*)view_->View().get())->GlWindow()->GetGlContext();
+  Handle(OpenGl_FrameBuffer) fbo = glCtx->DefaultFrameBuffer();
+  if (fbo.IsNull()) { fbo = new QtFrameBuffer(); glCtx->SetDefaultFrameBuffer(fbo); }
+  if (!fbo->InitWrapper(glCtx)) { fbo.Nullify(); return; }
+  Graphic3d_Vec2i oldSize;
+  Handle(Aspect_NeutralWindow) w = Handle(Aspect_NeutralWindow)::DownCast(view_->Window());
+  w->Size(oldSize.x(), oldSize.y());
+  Graphic3d_Vec2i newSize = fbo->GetVPSize();
+  if (newSize != oldSize) { w->SetSize(newSize.x(), newSize.y()); view_->MustBeResized(); view_->Invalidate(); }
+  view_->InvalidateImmediate();
+  FlushViewEvents(ctx_, view_, true);
+}
+
+void Viewer::handleViewRedraw(const Handle(AIS_InteractiveContext)& ctx, const Handle(V3d_View)& view) {
+  AIS_ViewController::handleViewRedraw(ctx, view);
+  if (myToAskNextFrame) update();
+}
+
+void Viewer::OnSelectionChanged(const Handle(AIS_InteractiveContext)& ctx, const Handle(V3d_View)& view) {
+  AIS_ViewController::OnSelectionChanged(ctx, view);
+}
+
+void Viewer::applyMouseMap() {
+  const Settings& S = Settings::get();
+  AIS_MouseGestureMap& m = ChangeMouseGestureMap();
+  m.Clear();
+  auto btn = [](const QString& b) { return b == "left" ? Aspect_VKeyMouse_LeftButton : b == "right" ? Aspect_VKeyMouse_RightButton : Aspect_VKeyMouse_MiddleButton; };
+  if (S.mouse == "fusion") {
+    m.Bind(Aspect_VKeyMouse_MiddleButton, AIS_MouseGesture_Pan);
+    m.Bind(Aspect_VKeyMouse_MiddleButton | Aspect_VKeyFlags_SHIFT, AIS_MouseGesture_RotateOrbit);
+    m.Bind(Aspect_VKeyMouse_LeftButton | Aspect_VKeyFlags_SHIFT, AIS_MouseGesture_RotateOrbit);
+  } else if (S.mouse == "tinkercad") {
+    m.Bind(Aspect_VKeyMouse_RightButton, AIS_MouseGesture_RotateOrbit);
+    m.Bind(Aspect_VKeyMouse_MiddleButton, AIS_MouseGesture_Pan);
+    m.Bind(Aspect_VKeyMouse_RightButton | Aspect_VKeyFlags_SHIFT, AIS_MouseGesture_Pan);
+    m.Bind(Aspect_VKeyMouse_LeftButton, AIS_MouseGesture_RotateOrbit);
+  } else if (S.mouse == "trackpad") {
+    m.Bind(Aspect_VKeyMouse_LeftButton | Aspect_VKeyFlags_ALT, AIS_MouseGesture_RotateOrbit);
+    m.Bind(Aspect_VKeyMouse_LeftButton, AIS_MouseGesture_RotateOrbit);
+    m.Bind(Aspect_VKeyMouse_LeftButton | Aspect_VKeyFlags_SHIFT, AIS_MouseGesture_Pan);
+    m.Bind(Aspect_VKeyMouse_RightButton, AIS_MouseGesture_Pan);
+  } else if (S.mouse == "custom") {
+    m.Bind(btn(S.orbitButton), AIS_MouseGesture_RotateOrbit);
+    if (S.panButton != S.orbitButton) m.Bind(btn(S.panButton), AIS_MouseGesture_Pan);
+    m.Bind(btn(S.orbitButton) | Aspect_VKeyFlags_SHIFT, AIS_MouseGesture_Pan);
+  } else {  // forge
+    m.Bind(Aspect_VKeyMouse_LeftButton, AIS_MouseGesture_RotateOrbit);
+    m.Bind(Aspect_VKeyMouse_MiddleButton, AIS_MouseGesture_Pan);
+    m.Bind(Aspect_VKeyMouse_RightButton, AIS_MouseGesture_Pan);
+    m.Bind(Aspect_VKeyMouse_LeftButton | Aspect_VKeyFlags_SHIFT, AIS_MouseGesture_Pan);
+  }
+}
+
+void Viewer::applySettings() {
+  const Settings& S = Settings::get();
+  view_->SetBgGradientColors(qcolor(S.theme == "light" ? S.bgTop : S.bgTop.darker(240)),
+                             qcolor(S.theme == "light" ? S.bgBottom : S.bgBottom.darker(180)), Aspect_GradientFillMethod_Vertical, false);
+  plate_->size = S.plateSize;
+  plate_->minor = S.gridMinor;
+  plate_->every = std::max(1, S.gridMajorEvery);
+  if (ctx_->IsDisplayed(plate_)) ctx_->Redisplay(plate_, false);
+  if (S.showViewCube && !ctx_->IsDisplayed(cube_)) ctx_->Display(cube_, 0, 0, false);
+  if (!S.showViewCube && ctx_->IsDisplayed(cube_)) ctx_->Erase(cube_, false);
+  ctx_->HighlightStyle(Prs3d_TypeOfHighlight_Dynamic)->SetColor(qcolor(S.accent.lighter(115)));
+  setProjection(S.perspective);
+  applyMouseMap();
+  styleBodies();
+  update();
+}
+
+void Viewer::setProjection(bool perspective) {
+  view_->Camera()->SetProjectionType(perspective ? Graphic3d_Camera::Projection_Perspective : Graphic3d_Camera::Projection_Orthographic);
+  update();
+}
+
+QString Viewer::bodyOf(const Handle(AIS_InteractiveObject)& o) const {
+  for (auto it = shapes_.begin(); it != shapes_.end(); ++it)
+    if (it.value() == o) return it.key();
+  return {};
+}
+
+void Viewer::syncBodies() {
+  if (view_.IsNull()) return;
+  App& A = App::I();
+  QSet<QString> keep;
+  for (const auto& b : A.bodies) {
+    keep.insert(b.id);
+    auto it = shapes_.find(b.id);
+    if (it != shapes_.end() && serials_.value(b.id) == b.serial) {
+      if (it.value()->HasTransformation()) ctx_->ResetLocation(it.value());
+      continue;
+    }
+    if (it != shapes_.end()) ctx_->Remove(it.value(), false);
+    Handle(AIS_Shape) s = new AIS_Shape(b.shape);
+    s->SetDisplayMode(AIS_Shaded);
+    s->SetMaterial(Graphic3d_MaterialAspect(Graphic3d_NameOfMaterial_Plastified));
+    s->Attributes()->SetFaceBoundaryDraw(Standard_True);
+    s->Attributes()->SetDeviationCoefficient(Settings::get().deviation());
+    s->Attributes()->SetDeviationAngle(Settings::get().smoothness == "coarse" ? 0.35 : 0.2);
+    shapes_.insert(b.id, s);
+    serials_.insert(b.id, b.serial);
+  }
+  for (const auto& id : QStringList(shapes_.keys())) {
+    if (!keep.contains(id)) { ctx_->Remove(shapes_[id], false); shapes_.remove(id); serials_.remove(id); }
+  }
+  styleBodies();
+  refreshGizmo();
+}
+
+void Viewer::styleBodies() {
+  if (ctx_.IsNull()) return;
+  App& A = App::I();
+  const Settings& S = Settings::get();
+  for (auto it = shapes_.begin(); it != shapes_.end(); ++it) {
+    const QString& id = it.key();
+    Handle(AIS_Shape) s = it.value();
+    bool hidden = A.isHidden(id);
+    if (hidden) { if (ctx_->IsDisplayed(s)) ctx_->Erase(s, false); continue; }
+    bool hole = A.isHole(id), sel = A.sel.contains(id);
+    QColor c = hole ? QColor("#a6b0bb") : QColor(A.bodyColor(id));
+    s->Attributes()->SetFaceBoundaryDraw(S.showEdges || sel || hole);
+    s->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(
+        sel ? qcolor(S.accent) : Quantity_Color(0.11, 0.13, 0.15, Quantity_TOC_sRGB), Aspect_TOL_SOLID, sel ? S.edgeWidth + 1.6 : S.edgeWidth));
+    if (!ctx_->IsDisplayed(s)) {
+      s->SetColor(qcolor(c));
+      if (hole) s->SetTransparency(0.6);
+      ctx_->Display(s, AIS_Shaded, 0, false);
+    } else {
+      ctx_->SetColor(s, qcolor(c), false);
+      ctx_->SetTransparency(s, hole ? 0.6 : 0.0, false);
+      ctx_->Redisplay(s, false);
+    }
+  }
+  update();
+}
+
+void Viewer::homeView() {
+  view_->SetProj(V3d_XposYnegZpos);
+  view_->Camera()->SetUp(gp_Dir(0, 0, 1));
+  if (shapes_.isEmpty()) {
+    view_->SetAt(0, 0, 0);
+    view_->SetSize(Settings::get().plateSize * 1.2);
+  } else fitAll();
+  update();
+}
+
+void Viewer::fitAll(const QStringList& ids) {
+  Bnd_Box box;
+  for (auto it = shapes_.begin(); it != shapes_.end(); ++it) {
+    if (!ids.isEmpty() && !ids.contains(it.key())) continue;
+    if (App::I().isHidden(it.key())) continue;
+    BRepBndLib::Add(it.value()->Shape(), box);
+  }
+  if (box.IsVoid()) {
+    double P = Settings::get().plateSize / 2;
+    box.Update(-P, -P, 0, P, P, 10);
+  }
+  view_->FitAll(box, 0.15);
+  update();
+}
+
+gp_Lin Viewer::rayAt(const QPoint& pos) const {
+  Graphic3d_Vec2i p = dev(pos);
+  double X, Y, Z, Vx, Vy, Vz;
+  view_->ConvertWithProj(p.x(), p.y(), X, Y, Z, Vx, Vy, Vz);
+  return gp_Lin(gp_Pnt(X, Y, Z), gp_Dir(Vx, Vy, Vz));
+}
+
+bool Viewer::planeHit(const QPoint& pos, double z, gp_Pnt& out) const {
+  gp_Lin ray = rayAt(pos);
+  IntAna_IntConicQuad inter(ray, gp_Pln(gp_Pnt(0, 0, z), gp::DZ()), Precision::Angular());
+  if (!inter.IsDone() || inter.IsParallel() || inter.NbPoints() < 1) return false;
+  out = inter.Point(1);
+  return true;
+}
+
+QPoint Viewer::toScreen(const gp_Pnt& p) const {
+  Standard_Integer x, y;
+  view_->Convert(p.X(), p.Y(), p.Z(), x, y);
+  const double r = devicePixelRatioF();
+  return QPoint(int(x / r), int(y / r));
+}
+
+PickResult Viewer::pick(const QPoint& pos) {
+  PickResult r;
+  Graphic3d_Vec2i p = dev(pos);
+  Handle(StdSelect_ViewerSelector3d) sel = ctx_->MainSelector();
+  sel->Pick(p.x(), p.y(), view_);
+  for (int i = 1; i <= sel->NbPicked(); i++) {
+    Handle(SelectMgr_EntityOwner) owner = sel->Picked(i);
+    if (owner.IsNull()) continue;
+    Handle(AIS_InteractiveObject) obj = Handle(AIS_InteractiveObject)::DownCast(owner->Selectable());
+    if (obj.IsNull() || obj == ghost_) continue;
+    r.hit = true;
+    r.point = sel->PickedPoint(i);
+    if (obj == cube_) { r.cube = true; return r; }
+    if (!manip_.IsNull() && obj == manip_) { r.manipulator = true; return r; }
+    r.bodyId = bodyOf(obj);
+    if (!r.bodyId.isEmpty()) return r;
+  }
+  r.hit = false;
+  return r;
+}
+
+void Viewer::setGhost(const TopoDS_Shape& s, const QColor& c, bool hole) {
+  clearGhost();
+  ghost_ = new AIS_Shape(s);
+  ghost_->SetDisplayMode(AIS_Shaded);
+  ghost_->SetMaterial(Graphic3d_MaterialAspect(Graphic3d_NameOfMaterial_Plastified));
+  ghost_->SetColor(qcolor(hole ? QColor("#a6b0bb") : c));
+  ghost_->SetTransparency(0.45);
+  ctx_->Display(ghost_, AIS_Shaded, -1, false);
+  ctx_->Erase(ghost_, false);
+}
+void Viewer::moveGhost(const gp_Trsf& t) {
+  if (ghost_.IsNull()) return;
+  if (!ctx_->IsDisplayed(ghost_)) ctx_->Display(ghost_, AIS_Shaded, -1, false);
+  ctx_->SetLocation(ghost_, TopLoc_Location(t));
+  update();
+}
+void Viewer::clearGhost() {
+  if (!ghost_.IsNull()) { ctx_->Remove(ghost_, false); ghost_.Nullify(); update(); }
+}
+
+void Viewer::setGizmo(const QString& mode) {
+  gizmoMode_ = mode;
+  refreshGizmo();
+}
+
+void Viewer::refreshGizmo() {
+  if (!manip_.IsNull()) { manip_->Detach(); ctx_->Remove(manip_, false); manip_.Nullify(); }
+  App& A = App::I();
+  if (gizmoMode_.isEmpty() || A.sel.isEmpty()) { update(); return; }
+  Handle(AIS_ManipulatorObjectSequence) seq = new AIS_ManipulatorObjectSequence();
+  for (const auto& id : A.sel) if (shapes_.contains(id) && !A.isHidden(id)) seq->Append(shapes_[id]);
+  if (seq->IsEmpty()) { update(); return; }
+  manip_ = new AIS_Manipulator();
+  manip_->SetPart(AIS_MM_Scaling, Standard_False);
+  manip_->SetPart(AIS_MM_TranslationPlane, Standard_False);
+  if (gizmoMode_ == "translate") manip_->SetPart(AIS_MM_Rotation, Standard_False);
+  else manip_->SetPart(AIS_MM_Translation, Standard_False);
+  manip_->SetModeActivationOnDetection(Standard_True);
+  AIS_Manipulator::OptionsForAttach opt;
+  opt.SetAdjustPosition(Standard_True);
+  opt.SetAdjustSize(Standard_True);
+  opt.SetEnableModes(Standard_True);
+  manip_->Attach(seq, opt);
+  manip_->SetZoomPersistence(Standard_True);
+  manip_->SetSize(110);
+  update();
+}
+
+QImage Viewer::screenshot() { return grabFramebuffer(); }
+
+// ---------- input ----------
+void Viewer::passPress(QMouseEvent* e) {
+  if (UpdateMouseButtons(dev(e->position().toPoint()), mouseButtons(e->buttons()), keyFlags(e->modifiers()), false)) update();
+}
+void Viewer::passRelease(QMouseEvent* e) {
+  if (UpdateMouseButtons(dev(e->position().toPoint()), mouseButtons(e->buttons()), keyFlags(e->modifiers()), false)) update();
+}
+void Viewer::passMove(QMouseEvent* e) {
+  if (UpdateMousePosition(dev(e->position().toPoint()), mouseButtons(e->buttons()), keyFlags(e->modifiers()), false)) update();
+}
+
+void Viewer::mousePressEvent(QMouseEvent* e) {
+  setFocus();
+  pressPos_ = e->position().toPoint();
+  pressButton_ = e->button();
+  if (drag_ == Drag::View) { passPress(e); return; }  // second button during a view drag
+  if (toolPress && toolPress(e)) { drag_ = Drag::Tool; return; }
+  if (e->button() == Qt::LeftButton && !(e->modifiers() & Qt::AltModifier)) {
+    Graphic3d_Vec2i p = dev(pressPos_);
+    ctx_->MoveTo(p.x(), p.y(), view_, false);
+    if (!manip_.IsNull() && manip_->HasActiveMode()) {
+      manip_->StartTransform(p.x(), p.y(), view_);
+      manipStart_ = gp_Trsf();
+      dragTrsf_ = gp_Trsf();
+      drag_ = Drag::Manip;
+      return;
+    }
+    PickResult r = pick(pressPos_);
+    if (!r.bodyId.isEmpty()) {
+      drag_ = Drag::Pending;
+      pressBody_ = r.bodyId;
+      dragZ_ = r.point.Z();
+      dragStart_ = r.point;
+      return;
+    }
+  }
+  drag_ = Drag::View;
+  passPress(e);
+}
+
+void Viewer::dragBodiesTo(const QPoint& pos) {
+  gp_Pnt p;
+  if (!planeHit(pos, dragZ_, p)) return;
+  double snap = App::I().doc.value("settings").toObject().value("snap").toDouble(1);
+  gp_Vec d(snapTo(p.X() - dragStart_.X(), snap), snapTo(p.Y() - dragStart_.Y(), snap), 0);
+  dragTrsf_.SetTranslation(d);
+  for (const auto& id : dragIds_)
+    if (shapes_.contains(id)) ctx_->SetLocation(shapes_[id], TopLoc_Location(dragTrsf_));
+  if (!manip_.IsNull()) ctx_->SetLocation(manip_, TopLoc_Location(dragTrsf_));
+  emit hoverInfo(QString("Moving  X %1  Y %2").arg(Settings::get().len(d.X()), Settings::get().len(d.Y())));
+  update();
+}
+
+void Viewer::mouseMoveEvent(QMouseEvent* e) {
+  QPoint pos = e->position().toPoint();
+  switch (drag_) {
+    case Drag::Tool:
+      if (toolMove) toolMove(e);
+      return;
+    case Drag::Manip: {
+      Graphic3d_Vec2i p = dev(pos);
+      gp_Trsf t;
+      if (manip_->ObjectTransformation(p.x(), p.y(), view_, t)) {
+        const Settings& S = Settings::get();
+        double snap = App::I().doc.value("settings").toObject().value("snap").toDouble(1);
+        if (gizmoMode_ == "translate") {
+          gp_XYZ v = t.TranslationPart();
+          t = gp_Trsf();
+          t.SetTranslation(gp_Vec(snapTo(v.X(), snap), snapTo(v.Y(), snap), snapTo(v.Z(), snap)));
+          emit hoverInfo(QString("Move  %1, %2, %3").arg(S.len(t.TranslationPart().X()), S.len(t.TranslationPart().Y()), S.len(t.TranslationPart().Z())));
+        } else {
+          gp_XYZ axis;
+          double ang = 0;
+          if (t.GetRotation(axis, ang) && axis.Modulus() > 1e-9) {
+            double step = (e->modifiers() & Qt::ShiftModifier) ? 1.0 : S.snapAngle;
+            double deg = snapTo(ang * 180 / M_PI, step);
+            gp_Pnt c = manip_->Position().Location();
+            gp_Trsf rt;
+            rt.SetRotation(gp_Ax1(c, gp_Dir(axis)), deg * M_PI / 180);
+            t = rt;
+            emit hoverInfo(QString("Turn  %1 degrees").arg(deg));
+          }
+        }
+        manip_->Transform(t);
+        dragTrsf_ = t;
+        update();
+      }
+      return;
+    }
+    case Drag::Pending:
+      if ((pos - pressPos_).manhattanLength() > 4) {
+        App& A = App::I();
+        if (!A.sel.contains(pressBody_)) emit bodyClicked(pressBody_, false);
+        dragIds_ = QStringList(A.sel.begin(), A.sel.end());
+        dragTrsf_ = gp_Trsf();
+        gp_Pnt p0;
+        if (planeHit(pressPos_, dragZ_, p0)) dragStart_ = p0;
+        drag_ = Drag::Bodies;
+        dragBodiesTo(pos);
+      }
+      return;
+    case Drag::Bodies:
+      dragBodiesTo(pos);
+      return;
+    case Drag::View:
+    case Drag::None:
+      if (drag_ == Drag::None && toolHover) toolHover(e);
+      passMove(e);
+      return;
+  }
+}
+
+void Viewer::mouseReleaseEvent(QMouseEvent* e) {
+  QPoint pos = e->position().toPoint();
+  Drag d = drag_;
+  if (e->buttons() == Qt::NoButton) drag_ = Drag::None;
+  switch (d) {
+    case Drag::Tool:
+      if (toolRelease) toolRelease(e);
+      return;
+    case Drag::Manip: {
+      manip_->StopTransform(Standard_True);
+      QStringList ids(App::I().sel.begin(), App::I().sel.end());
+      if (dragTrsf_.Form() != gp_Identity) emit transformCommitted(ids, dragTrsf_);
+      emit hoverInfo({});
+      return;
+    }
+    case Drag::Pending:
+      emit bodyClicked(pressBody_, e->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier | Qt::MetaModifier));
+      return;
+    case Drag::Bodies:
+      if (dragTrsf_.TranslationPart().Modulus() > 1e-9) emit transformCommitted(dragIds_, dragTrsf_);
+      else for (const auto& id : dragIds_) if (shapes_.contains(id)) ctx_->ResetLocation(shapes_[id]);
+      emit hoverInfo({});
+      update();
+      return;
+    case Drag::View:
+    case Drag::None: {
+      bool click = (pos - pressPos_).manhattanLength() <= 4;
+      PickResult r;
+      if (click) r = pick(pos);
+      passRelease(e);
+      if (click && !r.cube) {
+        if (e->button() == Qt::RightButton) {
+          if (!r.bodyId.isEmpty() && !App::I().sel.contains(r.bodyId)) emit bodyClicked(r.bodyId, false);
+          emit contextMenuAt(r.bodyId, e->globalPosition().toPoint());
+        } else if (e->button() == Qt::LeftButton && r.bodyId.isEmpty() && !r.manipulator) emit emptyClicked();
+      }
+      return;
+    }
+  }
+}
+
+void Viewer::wheelEvent(QWheelEvent* e) {
+  const Settings& S = Settings::get();
+  Graphic3d_Vec2i p = dev(e->position().toPoint());
+  if (S.mouse == "trackpad" && !e->pixelDelta().isNull() && !(e->modifiers() & Qt::ControlModifier)) {
+    QPoint d = e->pixelDelta();
+    view_->Pan(int(d.x() * devicePixelRatioF()), int(-d.y() * devicePixelRatioF()), 1.0, Standard_True);
+    update();
+    return;
+  }
+  double delta = double(e->angleDelta().y()) / 8.0 * S.zoomSpeed * (S.invertZoom ? -1 : 1);
+  if (delta == 0) delta = double(e->pixelDelta().y()) / 2.0 * S.zoomSpeed * (S.invertZoom ? -1 : 1);
+  bool ok = S.zoomToCursor ? UpdateZoom(Aspect_ScrollDelta(p, delta)) : UpdateZoom(Aspect_ScrollDelta(delta));
+  if (ok) update();
+}
+
+bool Viewer::event(QEvent* e) {
+  if (e->type() == QEvent::NativeGesture) {
+    auto* g = static_cast<QNativeGestureEvent*>(e);
+    if (g->gestureType() == Qt::ZoomNativeGesture) {
+      if (UpdateZoom(Aspect_ScrollDelta(dev(g->position().toPoint()), g->value() * 100.0))) update();
+      return true;
+    }
+  }
+  return QOpenGLWidget::event(e);
+}

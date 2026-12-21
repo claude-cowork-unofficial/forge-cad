@@ -1,0 +1,173 @@
+name: Native builds
+
+on:
+  push:
+    branches: [main]
+    paths: ["native/**", ".github/workflows/native.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  TAG: native-latest
+  GH_TOKEN: ${{ github.token }}
+  CONDA_PKGS: >-
+    python=3.12 occt>=7.8 qt6-main>=6.6 cmake ninja
+
+jobs:
+  release:
+    name: Prepare the release page
+    runs-on: ubuntu-latest
+    steps:
+      - name: Recreate the native-latest pre-release
+        run: |
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
+            --title "Forge CAD native (latest build)" \
+            --notes "Native C++ build of Forge CAD (Qt + OpenCascade, no web engine). Built from ${GITHUB_SHA::7}. Each platform also uploads its self-test report and screenshot."
+
+  windows:
+    name: Windows x64
+    needs: release
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: forge
+          create-args: ${{ env.CONDA_PKGS }} vs2022_win-64 pefile
+          init-shell: cmd.exe
+          cache-environment: true
+      - name: Build
+        shell: cmd /C CALL {0}
+        run: |
+          cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release > build.log 2>&1 && cmake --build build >> build.log 2>&1
+          set RC=%ERRORLEVEL%
+          type build.log
+          exit /b %RC%
+      - name: Package
+        shell: cmd /C CALL {0}
+        run: |
+          python native\ci\package_windows.py build\ForgeCAD.exe "dist\Forge CAD"
+          cd dist && 7z a -tzip "..\ForgeCAD-native-windows-x64.zip" "Forge CAD" > nul
+      - name: Self test (software OpenGL)
+        shell: bash
+        run: |
+          mkdir -p mesa test
+          url=$(gh release view --repo pal1000/mesa-dist-win --json assets -q '.assets[] | select(.name | test("release-msvc.7z$")) | .url' | head -1)
+          curl -fsSL -o mesa.7z "$url"
+          7z x -omesa mesa.7z > /dev/null
+          cp -r "dist/Forge CAD/." test/
+          cp mesa/x64/*.dll test/
+          GALLIUM_DRIVER=llvmpipe ./test/ForgeCAD.exe --selftest "$PWD/selftest-windows" || echo "selftest exit $?"
+          cat selftest-windows/report.txt || true
+          grep -q "RESULT PASS" selftest-windows/report.txt
+      - name: Upload
+        if: always()
+        shell: bash
+        run: |
+          files=()
+          [ -f ForgeCAD-native-windows-x64.zip ] && files+=(ForgeCAD-native-windows-x64.zip)
+          [ -f selftest-windows/report.txt ] && cp selftest-windows/report.txt report-windows.txt && files+=(report-windows.txt)
+          [ -f selftest-windows/window.png ] && cp selftest-windows/window.png screenshot-windows.png && files+=(screenshot-windows.png)
+          [ -f build.log ] && cp build.log build-windows.log && files+=(build-windows.log)
+          [ ${#files[@]} -gt 0 ] && gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+
+  linux:
+    name: Linux ${{ matrix.arch }}
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-22.04
+          - arch: aarch64
+            os: ubuntu-22.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libfuse2 file
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: forge
+          create-args: ${{ env.CONDA_PKGS }} cxx-compiler libgl-devel
+          init-shell: bash
+          cache-environment: true
+      - name: Build
+        shell: bash -el {0}
+        run: |
+          set -o pipefail
+          (cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build) 2>&1 | tee build.log
+      - name: Package
+        shell: bash -el {0}
+        run: bash native/ci/package_linux.sh build ${{ matrix.arch }} ForgeCAD-native-linux-${{ matrix.arch }}
+      - name: Self test
+        shell: bash
+        run: |
+          xvfb-run -a -s "-screen 0 1600x1000x24" env LIBGL_ALWAYS_SOFTWARE=1 APPIMAGE_EXTRACT_AND_RUN=1 \
+            ./ForgeCAD-native-linux-${{ matrix.arch }}.AppImage --selftest "$PWD/selftest" || echo "selftest exit $?"
+          cat selftest/report.txt || true
+          grep -q "RESULT PASS" selftest/report.txt
+      - name: Upload
+        if: always()
+        shell: bash
+        run: |
+          a=${{ matrix.arch }}
+          files=()
+          for f in ForgeCAD-native-linux-$a.AppImage ForgeCAD-native-linux-$a.tar.gz; do [ -f "$f" ] && files+=("$f"); done
+          [ -f selftest/report.txt ] && cp selftest/report.txt report-linux-$a.txt && files+=(report-linux-$a.txt)
+          [ -f selftest/window.png ] && cp selftest/window.png screenshot-linux-$a.png && files+=(screenshot-linux-$a.png)
+          [ -f build.log ] && cp build.log build-linux-$a.log && files+=(build-linux-$a.log)
+          [ ${#files[@]} -gt 0 ] && gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+
+  macos:
+    name: macOS ${{ matrix.name }}
+    needs: [release, windows, linux]
+    if: always() && needs.release.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Apple Silicon
+            os: macos-15
+            tag: apple-silicon
+          - name: Intel
+            os: macos-15-intel
+            tag: intel
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: forge
+          create-args: ${{ env.CONDA_PKGS }} cxx-compiler
+          init-shell: bash
+          cache-environment: true
+      - name: Build
+        shell: bash -el {0}
+        run: |
+          set -o pipefail
+          (cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build) 2>&1 | tee build.log
+      - name: Package
+        shell: bash -el {0}
+        run: bash native/ci/package_macos.sh build ForgeCAD-native-mac-${{ matrix.tag }}.zip
+      - name: Self test
+        shell: bash
+        run: |
+          ./build/ForgeCAD.app/Contents/MacOS/ForgeCAD --selftest "$PWD/selftest" || echo "selftest exit $?"
+          cat selftest/report.txt || true
+          grep -q "RESULT PASS" selftest/report.txt
+      - name: Upload
+        if: always()
+        shell: bash
+        run: |
+          t=${{ matrix.tag }}
+          files=()
+          [ -f ForgeCAD-native-mac-$t.zip ] && files+=(ForgeCAD-native-mac-$t.zip)
+          [ -f selftest/report.txt ] && cp selftest/report.txt report-mac-$t.txt && files+=(report-mac-$t.txt)
+          [ -f selftest/window.png ] && cp selftest/window.png screenshot-mac-$t.png && files+=(screenshot-mac-$t.png)
+          [ -f build.log ] && cp build.log build-mac-$t.log && files+=(build-mac-$t.log)
+          [ ${#files[@]} -gt 0 ] && gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
