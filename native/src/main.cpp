@@ -4,6 +4,7 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QOpenGLContext>
 #include <QSurfaceFormat>
 #include <QTimer>
 
@@ -26,6 +27,21 @@ int main(int argc, char** argv) {
   QSurfaceFormat::setDefaultFormat(fmt);
 
   QApplication app(argc, argv);
+#ifndef __APPLE__
+  {
+    // Ask once what the graphics chip can do. Without OpenGL 3.2 core (a Raspberry Pi 5 has 3.1)
+    // a plain compatible context is needed; half a core context cannot draw.
+    QOpenGLContext probe;
+    probe.setFormat(fmt);
+    const bool made = probe.create();
+    const QSurfaceFormat got = probe.format();
+    if (!made || got.profile() != QSurfaceFormat::CoreProfile || got.version() < qMakePair(3, 2)) {
+      fmt.setVersion(2, 1);
+      fmt.setProfile(QSurfaceFormat::NoProfile);
+      QSurfaceFormat::setDefaultFormat(fmt);
+    }
+  }
+#endif
   app.setOrganizationName("ForgeCAD");
   app.setOrganizationDomain("forgecad.app");
   app.setApplicationName("Forge CAD");

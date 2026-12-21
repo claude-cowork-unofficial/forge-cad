@@ -15,20 +15,6 @@
 #include <Aspect_NeutralWindow.hxx>
 
 namespace {
-class QtFrameBuffer : public OpenGl_FrameBuffer {
-  DEFINE_STANDARD_RTTI_INLINE(QtFrameBuffer, OpenGl_FrameBuffer)
- public:
-  void BindBuffer(const Handle(OpenGl_Context)& ctx) override {
-    OpenGl_FrameBuffer::BindBuffer(ctx);
-    ctx->SetFrameBufferSRGB(true, false);
-  }
-  void BindDrawBuffer(const Handle(OpenGl_Context)& ctx) override {
-    OpenGl_FrameBuffer::BindDrawBuffer(ctx);
-    ctx->SetFrameBufferSRGB(true, false);
-  }
-  void BindReadBuffer(const Handle(OpenGl_Context)& ctx) override { OpenGl_FrameBuffer::BindReadBuffer(ctx); }
-};
-
 Aspect_Drawable nativeWindow(Aspect_Drawable topLevel) {
 #ifdef _WIN32
   if (HDC dc = wglGetCurrentDC())
@@ -44,6 +30,9 @@ Handle(Graphic3d_GraphicDriver) GlBridge::makeDriver() {
   driver->ChangeOptions().buffersNoSwap = true;
   driver->ChangeOptions().buffersOpaqueAlpha = true;
   driver->ChangeOptions().useSystemBuffer = false;
+  // Qt's picture is plain RGBA. Below OpenGL 4.4 (every Mac, Raspberry Pi) a smoothed picture can
+  // only be copied between equal formats, so OpenCascade must not use its sRGB one.
+  driver->ChangeOptions().sRGBDisable = true;
   return driver;
 }
 
@@ -66,7 +55,7 @@ bool GlBridge::needsAttach(const Handle(V3d_View)& view, Aspect_Drawable topLeve
 bool GlBridge::beginFrame(const Handle(V3d_View)& view) {
   Handle(OpenGl_Context) glCtx = ((OpenGl_View*)view->View().get())->GlWindow()->GetGlContext();
   Handle(OpenGl_FrameBuffer) fbo = glCtx->DefaultFrameBuffer();
-  if (fbo.IsNull()) { fbo = new QtFrameBuffer(); glCtx->SetDefaultFrameBuffer(fbo); }
+  if (fbo.IsNull()) { fbo = new OpenGl_FrameBuffer(); glCtx->SetDefaultFrameBuffer(fbo); }
   if (!fbo->InitWrapper(glCtx)) return false;
   Handle(Aspect_NeutralWindow) w = Handle(Aspect_NeutralWindow)::DownCast(view->Window());
   Graphic3d_Vec2i oldSize;

@@ -93,7 +93,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: System packages
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libfuse2 file libgl1 libfontconfig1 libfreetype6 libharfbuzz0b libsm6 libice6 libx11-xcb1 xauth
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libfuse2 file libgl1 libfontconfig1 libfreetype6 libharfbuzz0b libsm6 libice6 libx11-xcb1 xauth gdb
       - uses: mamba-org/setup-micromamba@v2
         with:
           environment-name: forge
@@ -114,7 +114,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1600x1000x24" env LIBGL_ALWAYS_SOFTWARE=1 APPIMAGE_EXTRACT_AND_RUN=1 \
             ./ForgeCAD-native-linux-${{ matrix.arch }}.AppImage --selftest "$PWD/selftest" > selftest.log 2>&1 || echo "selftest exit $?" >> selftest.log
           if ! grep -q "RESULT PASS" selftest.log; then
-            { echo "--- libraries not found"; ldd AppDir/usr/bin/ForgeCAD AppDir/usr/plugins/platforms/libqxcb.so | grep "not found"; echo "--- run without the AppImage"; xvfb-run -a -s "-screen 0 1600x1000x24" bash -x ./AppDir/AppRun --selftest "$PWD/selftest" 2>&1 | tail -30; } >> selftest.log 2>&1 || true
+            { echo "--- libraries not found"; ldd AppDir/usr/bin/ForgeCAD AppDir/usr/plugins/platforms/libqxcb.so | grep "not found"; echo "--- run without the AppImage"; LD_LIBRARY_PATH="$PWD/AppDir/usr/optional/runtime" xvfb-run -a -s "-screen 0 1600x1000x24" gdb -batch -ex run -ex bt -ex "info registers pc" -ex "x/3i \$pc" --args ./AppDir/usr/bin/ForgeCAD --selftest "$PWD/selftest" 2>&1 | grep -v "New Thread\|exited\]" | tail -50; lscpu | head -12; dpkg -l | grep -E "libgl1-mesa-dri|libllvm" ; } >> selftest.log 2>&1 || true
           fi
           tail -40 selftest.log
           cat selftest/report.txt || true

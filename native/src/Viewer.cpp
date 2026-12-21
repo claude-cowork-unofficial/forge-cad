@@ -7,6 +7,7 @@
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
 #include <QOpenGLContext>
+#include <QOpenGLFunctions>
 #include <QPainter>
 #include <QSurfaceFormat>
 #include <QWheelEvent>
@@ -113,12 +114,12 @@ Viewer::Viewer(QWidget* parent) : QOpenGLWidget(parent) {
   viewer_ = new V3d_Viewer(GlBridge::makeDriver());
   Handle(V3d_DirectionalLight) sun = new V3d_DirectionalLight(gp_Dir(-0.35, 0.45, -1), Quantity_NOC_WHITE);
   sun->SetHeadlight(Standard_False);
-  sun->SetIntensity(1.1f);
+  sun->SetIntensity(0.42f);
   Handle(V3d_DirectionalLight) head = new V3d_DirectionalLight(V3d_Zneg, Quantity_NOC_WHITE);
   head->SetHeadlight(Standard_True);
-  head->SetIntensity(1.0f);
+  head->SetIntensity(0.34f);
   Handle(V3d_AmbientLight) amb = new V3d_AmbientLight(Quantity_NOC_WHITE);
-  amb->SetIntensity(1.5f);
+  amb->SetIntensity(0.68f);
   for (const Handle(V3d_Light)& l : {Handle(V3d_Light)(sun), Handle(V3d_Light)(head), Handle(V3d_Light)(amb)}) { viewer_->AddLight(l); viewer_->SetLightOn(l); }
   viewer_->SetDefaultViewProj(V3d_XposYnegZpos);
   ctx_ = new AIS_InteractiveContext(viewer_);
@@ -164,19 +165,7 @@ Viewer::Viewer(QWidget* parent) : QOpenGLWidget(parent) {
   setMouseTracking(true);
   setFocusPolicy(Qt::StrongFocus);
   setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
-  QSurfaceFormat fmt;
-  fmt.setDepthBufferSize(24);
-  fmt.setStencilBufferSize(8);
-#ifdef __APPLE__
-  fmt.setVersion(4, 1);
-  fmt.setProfile(QSurfaceFormat::CoreProfile);
-  coreProfile_ = true;
-#else
-  fmt.setVersion(3, 3);
-  fmt.setProfile(QSurfaceFormat::CoreProfile);
-  coreProfile_ = true;
-#endif
-  setFormat(fmt);
+  // the format is chosen in main()
   applyMouseMap();
 }
 
@@ -205,6 +194,12 @@ Graphic3d_Vec2i Viewer::dev(const QPoint& p) const {
 // window and blank everything around it.
 void Viewer::initializeGL() {
   bool first = false;
+  // Older graphics chips give less than what was asked for: a Raspberry Pi 5 stops at OpenGL 3.1,
+  // which has no core profile. OpenCascade can draw with that too when it is told so.
+  const QSurfaceFormat got = QOpenGLWidget::context()->format();
+  coreProfile_ = got.profile() == QSurfaceFormat::CoreProfile && got.version() >= qMakePair(3, 2);
+  setProperty("glinfo", QString("OpenGL %1.%2 %3, %4").arg(got.majorVersion()).arg(got.minorVersion()).arg(coreProfile_ ? "core" : "compatible",
+              QString::fromLatin1(reinterpret_cast<const char*>(QOpenGLWidget::context()->functions()->glGetString(GL_RENDERER)))));
   glOk_ = GlBridge::attach(view_, (Aspect_Drawable)window()->winId(), int(width() * devicePixelRatioF()), int(height() * devicePixelRatioF()), coreProfile_, first);
   if (!glOk_) return;
   if (first) {
@@ -221,7 +216,7 @@ void Viewer::paintGL() {
     QPainter p(this);
     p.fillRect(rect(), QColor("#2a2f36"));
     p.setPen(Qt::white);
-    p.drawText(rect(), Qt::AlignCenter, "OpenGL 3.3 is not available on this computer, so the 3D view cannot start.\nUpdate the graphics driver and try again.");
+    p.drawText(rect(), Qt::AlignCenter, "The 3D view needs OpenGL 2.1 or newer, which this computer does not offer.\nUpdate the graphics driver and try again.");
     return;
   }
   if (GlBridge::needsAttach(view_, (Aspect_Drawable)window()->winId())) { initializeGL(); return; }
