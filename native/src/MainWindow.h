@@ -119,4 +119,7 @@ class MainWindow : public QMainWindow {
   QString placeColor_;
   bool dialogOpen_ = false;
   QString savePath_;
+  QString panelKey_;        // bodies the property panel was built for
+  QString lastChip_;        // history step clicked last, for double-click
+  qint64 lastChipMs_ = 0;
 };

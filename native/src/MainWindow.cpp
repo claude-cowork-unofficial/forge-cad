@@ -11,6 +11,8 @@
 #include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QDateTime>
+#include <QStyle>
 #include <QCompleter>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -54,6 +56,8 @@ QString fmtNum(double v, int dec = 4) {
   return s == "-0" ? "0" : s;
 }
 
+bool g_liveFields = false;  // true while a tool dialog is built: its fields preview as you type
+
 // Numeric field: accepts numbers, units (10mm, 2in) and expressions with parameters.
 QLineEdit* numEdit(const QJsonValue& val, bool length, std::function<void(QJsonValue)> onCommit, double minV = -1e300) {
   const Settings& S = Settings::get();
@@ -61,11 +65,14 @@ QLineEdit* numEdit(const QJsonValue& val, bool length, std::function<void(QJsonV
   if (val.isDouble()) e->setText(fmtNum(length ? S.toDisplay(val.toDouble()) : val.toDouble()));
   else e->setText(fieldText(val));
   e->setMinimumWidth(70);
-  QObject::connect(e, &QLineEdit::editingFinished, e, [e, length, onCommit, minV]() {
+  auto last = std::make_shared<QString>(e->text());
+  auto commit = [e, length, onCommit, minV, last]() {
+    const QString t = e->text().trimmed();
+    if (t == *last) return;  // Enter and then losing focus must not commit twice
     const Settings& S2 = Settings::get();
-    QString t = e->text().trimmed();
+    bool ok = true;
+    QJsonValue v;
     try {
-      QJsonValue v;
       static const QRegularExpression plain("^-?\\d*\\.?\\d+(e-?\\d+)?$", QRegularExpression::CaseInsensitiveOption);
       static const QRegularExpression letters("[A-Za-z_]");
       if (plain.match(t).hasMatch()) v = length ? S2.fromDisplay(t.toDouble()) : t.toDouble();
@@ -73,14 +80,22 @@ QLineEdit* numEdit(const QJsonValue& val, bool length, std::function<void(QJsonV
       else v = parseField(t, App::I().params);
       double n = v.isDouble() ? v.toDouble() : evalExpr(v.toString().mid(1), App::I().params);
       if (n < minV) throw ExprError("too small");
-      e->setProperty("bad", false);
-      e->style()->unpolish(e); e->style()->polish(e);
-      onCommit(v);
-    } catch (const std::exception&) {
-      e->setProperty("bad", true);
-      e->style()->unpolish(e); e->style()->polish(e);
-    }
-  });
+    } catch (const std::exception&) { ok = false; }
+    e->setProperty("bad", !ok);
+    e->style()->unpolish(e);
+    e->style()->polish(e);
+    if (!ok) return;
+    *last = t;
+    onCommit(v);
+  };
+  QObject::connect(e, &QLineEdit::editingFinished, e, commit);
+  if (g_liveFields) {
+    auto* wait = new QTimer(e);
+    wait->setSingleShot(true);
+    wait->setInterval(250);
+    QObject::connect(e, &QLineEdit::textEdited, wait, [wait]() { wait->start(); });
+    QObject::connect(wait, &QTimer::timeout, e, commit);
+  }
   return e;
 }
 
@@ -610,19 +625,21 @@ void MainWindow::refreshTimeline() {
     b->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(b, &QToolButton::clicked, this, [this, id]() {
       App& A = App::I();
+      // the row is rebuilt on every click, so the double-click has to be remembered here
+      const qint64 now = QDateTime::currentMSecsSinceEpoch();
+      const bool twice = lastChip_ == id && now - lastChipMs_ < QApplication::doubleClickInterval();
+      lastChip_ = id;
+      lastChipMs_ = twice ? 0 : now;
+      if (twice) { A.selFeature = id; QTimer::singleShot(0, this, [this, id]() { editFeature(id); }); return; }
       A.selFeature = A.selFeature == id ? QString() : id;
       QJsonObject f = A.featureById(id);
       if (f.value("type").toString() == "prim" && A.body(id)) { A.sel = {id}; emit A.selectionChanged(); }
       refreshTimeline();
     });
     connect(b, &QToolButton::customContextMenuRequested, this, [this, id, b](const QPoint& p) { timelineMenu(id, b->mapToGlobal(p)); });
-    b->installEventFilter(this);
     b->setProperty("featureId", id);
-    connect(b, &QToolButton::pressed, this, []() {});
-    timelineLay_->addWidget(b);
-    // double-click to edit
-    QObject::connect(b, &QObject::objectNameChanged, b, []() {});
     b->setObjectName("chip");
+    timelineLay_->addWidget(b);
     if (i == cur - 1 && cur < feats.size()) {
       auto* mark = new QLabel("|  rolled back here");
       mark->setStyleSheet(QString("color:%1; font-weight:600;").arg(Theme::accent().name()));
@@ -630,16 +647,6 @@ void MainWindow::refreshTimeline() {
     }
   }
   timelineLay_->addStretch(1);
-  for (auto* b : timeline_->findChildren<QToolButton*>("chip")) {
-    QString id = b->property("featureId").toString();
-    // QToolButton has no double-click signal: emulate with a short timer on repeated clicks
-    connect(b, &QToolButton::clicked, this, [this, b, id]() {
-      qint64 now = QDateTime::currentMSecsSinceEpoch();
-      qint64 last = b->property("lastClick").toLongLong();
-      b->setProperty("lastClick", now);
-      if (now - last < QApplication::doubleClickInterval()) QTimer::singleShot(0, this, [this, id]() { editFeature(id); });
-    });
-  }
 }
 
 void MainWindow::timelineMenu(const QString& id, const QPoint& pos) {
@@ -766,7 +773,15 @@ QWidget* MainWindow::emptyPanel() {
 
 void MainWindow::refreshPanel() {
   if (dialogOpen_ || !tool_.isEmpty()) return;
+  int focused = -1;
+  const QString key = selIds().join(',');
+  if (QWidget* w = panelArea_->widget(); w && panelKey_ == key) focused = w->findChildren<QLineEdit*>().indexOf(qobject_cast<QLineEdit*>(QApplication::focusWidget()));
+  panelKey_ = key;
   setPanel(App::I().sel.isEmpty() ? emptyPanel() : selectionPanel());
+  if (focused >= 0) {
+    auto edits = panelArea_->widget()->findChildren<QLineEdit*>();
+    if (focused < edits.size()) { edits[focused]->setFocus(); edits[focused]->selectAll(); }
+  }
   hint({});
 }
 
@@ -1031,7 +1046,9 @@ void MainWindow::featureDialog(const QString& icon, const QString& title, QJsonO
     App::I().setPreview(*work, editId);
     status->setText("");
   };
+  g_liveFields = true;
   build(*work, form, changed);
+  g_liveFields = false;
   v->addLayout(form);
   v->addWidget(status);
   auto* row = new QHBoxLayout;
@@ -1099,6 +1116,7 @@ void MainWindow::patternTool() {
     auto* wp = &w;
     auto rebuildForm = std::make_shared<std::function<void()>>();
     *rebuildForm = [this, wp, form, changed, rebuildForm]() {
+      g_liveFields = true;
       while (form->rowCount()) form->removeRow(0);
       form->addRow("Type", comboBox({{"lin", "Rows"}, {"circ", "Circle"}}, wp->value("kind").toString(), [wp, changed, rebuildForm, this](QString v) {
         (*wp)["kind"] = v; changed(); QTimer::singleShot(0, this, [rebuildForm]() { (*rebuildForm)(); });
@@ -1123,6 +1141,7 @@ void MainWindow::patternTool() {
       join->setChecked(wp->value("join").toBool());
       QObject::connect(join, &QCheckBox::toggled, join, [wp, changed](bool b) { (*wp)["join"] = b; changed(); });
       form->addRow(join);
+      g_liveFields = false;
     };
     (*rebuildForm)();
   });

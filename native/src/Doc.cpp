@@ -280,7 +280,8 @@ void App::rebuild() {
 void App::changed() {
   rebuild();
   emit docChanged();
-  saveTimer_.start(autosaveMs_ > 0 ? autosaveMs_ : 1500);
+  // do not restart a running timer, or steady editing would keep putting the save off
+  if (autosaveMs_ > 0 && !saveTimer_.isActive()) saveTimer_.start(autosaveMs_);
 }
 
 QByteArray App::projectJson() const {

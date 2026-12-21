@@ -9,11 +9,15 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: native
+  cancel-in-progress: true
+
 env:
   TAG: native-latest
   GH_TOKEN: ${{ github.token }}
   CONDA_PKGS: >-
-    python=3.12 occt>=7.8 qt6-main>=6.6 cmake ninja
+    python=3.12 occt=7.9.3=novtk* qt6-main>=6.8 cmake ninja
 
 jobs:
   release:

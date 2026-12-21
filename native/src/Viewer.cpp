@@ -1,3 +1,10 @@
+#ifdef _WIN32
+// first, before OpenCascade headers pull in a cut-down windows.h without the GDI calls used below
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include "Viewer.h"
 #include "Doc.h"
 #include "Settings.h"
@@ -32,9 +39,6 @@
 #include <gp_Pln.hxx>
 #include <IntAna_IntConicQuad.hxx>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 namespace {
 Quantity_Color qcolor(const QColor& c) { return Quantity_Color(c.redF(), c.greenF(), c.blueF(), Quantity_TOC_sRGB); }
@@ -145,6 +149,7 @@ Viewer::Viewer(QWidget* parent) : QOpenGLWidget(parent) {
   view_->ChangeRenderingParams().NbMsaaSamples = 4;
   view_->ChangeRenderingParams().ToShowStats = false;
   view_->Camera()->SetUp(gp_Dir(0, 0, 1));
+  view_->Camera()->OrthogonalizeUp();
 
   cube_ = new AIS_ViewCube();
   cube_->SetSize(52);
@@ -389,13 +394,13 @@ void Viewer::styleBodies() {
 }
 
 void Viewer::homeView() {
-  view_->SetProj(V3d_XposYnegZpos);
-  view_->Camera()->SetUp(gp_Dir(0, 0, 1));
-  if (shapes_.isEmpty()) {
-    view_->SetAt(0, 0, 0);
-    view_->SetSize(Settings::get().plateSize * 1.2);
-  } else fitAll();
-  update();
+  const Handle(Graphic3d_Camera)& cam = view_->Camera();
+  const double dist = std::max(100.0, Settings::get().plateSize);
+  const gp_Dir back(0.55, -0.85, 0.65);
+  cam->SetUp(gp::DZ());
+  cam->SetEyeAndCenter(gp_Pnt(back.XYZ() * dist), gp::Origin());
+  cam->OrthogonalizeUp();
+  fitAll();
 }
 
 void Viewer::fitAll(const QStringList& ids) {
@@ -522,7 +527,7 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
   pressPos_ = e->position().toPoint();
   pressButton_ = e->button();
   if (drag_ == Drag::View) { passPress(e); return; }  // second button during a view drag
-  if (toolPress && toolPress(e)) { drag_ = Drag::Tool; return; }
+  if (auto fn = toolPress; fn && fn(e)) { drag_ = Drag::Tool; return; }
   if (e->button() == Qt::LeftButton && !(e->modifiers() & Qt::AltModifier)) {
     Graphic3d_Vec2i p = dev(pressPos_);
     ctx_->MoveTo(p.x(), p.y(), view_, false);
@@ -563,7 +568,7 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
   QPoint pos = e->position().toPoint();
   switch (drag_) {
     case Drag::Tool:
-      if (toolMove) toolMove(e);
+      if (auto fn = toolMove) fn(e);
       return;
     case Drag::Manip: {
       Graphic3d_Vec2i p = dev(pos);
@@ -612,7 +617,7 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
       return;
     case Drag::View:
     case Drag::None:
-      if (drag_ == Drag::None && toolHover) toolHover(e);
+      if (auto fn = toolHover; fn && drag_ == Drag::None) fn(e);
       passMove(e);
       return;
   }
@@ -624,7 +629,7 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
   if (e->buttons() == Qt::NoButton) drag_ = Drag::None;
   switch (d) {
     case Drag::Tool:
-      if (toolRelease) toolRelease(e);
+      if (auto fn = toolRelease) fn(e);
       return;
     case Drag::Manip: {
       manip_->StopTransform(Standard_True);
