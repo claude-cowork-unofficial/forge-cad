@@ -262,6 +262,7 @@ MainWindow::MainWindow() {
   refreshTimeline();
   refreshBrowser();
   hint({});
+  viewer_->setFocus();
 }
 
 void MainWindow::boot() {
@@ -401,7 +402,7 @@ QWidget* MainWindow::buildFileBar() {
   l->addStretch(1);
   search_ = new QLineEdit;
   search_->setObjectName("search");
-  search_->setPlaceholderText("Find a command (Ctrl+K)");
+  search_->setPlaceholderText("Find a command (" + QKeySequence("Ctrl+K").toString(QKeySequence::NativeText) + ")");
   search_->addAction(Theme::icon("search", 16), QLineEdit::LeadingPosition);
   QStringList names;
   for (QAction* a : commandList_) names << a->text();
@@ -696,7 +697,7 @@ void MainWindow::hint(const QString& text) {
   if (!text.isEmpty()) { hintLabel_->setText(text); return; }
   if (!tool_.isEmpty()) return;
   hintLabel_->setText(App::I().sel.isEmpty() ? "Pick a shape from the ribbon, or drag parts around. Middle-drag pans, scroll zooms."
-                                             : "Drag a part to move it. W = move arrows, E = turn rings, Del deletes, Ctrl+D copies.");
+                                             : "Drag a part to move it. W = move arrows, E = turn rings, Del deletes, " + QKeySequence("Ctrl+D").toString(QKeySequence::NativeText) + " copies.");
 }
 
 void MainWindow::toast(const QString& msg, bool bad) {

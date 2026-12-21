@@ -18,18 +18,26 @@ int main(int argc, char** argv) {
   QSurfaceFormat fmt;
   fmt.setDepthBufferSize(24);
   fmt.setStencilBufferSize(8);
+#if defined(__linux__)
+  // A compatible context, which gives the newest version the driver has. In a core context
+  // OpenCascade asks X11 about Qt's hidden surface as if it were a window and can crash, and a
+  // Raspberry Pi 5 (OpenGL 3.1) has no core profile at all.
+  fmt.setVersion(2, 1);
+  fmt.setProfile(QSurfaceFormat::NoProfile);
+#else
 #ifdef __APPLE__
   fmt.setVersion(4, 1);
 #else
   fmt.setVersion(3, 3);
 #endif
   fmt.setProfile(QSurfaceFormat::CoreProfile);
+#endif
   QSurfaceFormat::setDefaultFormat(fmt);
 
   QApplication app(argc, argv);
-#ifndef __APPLE__
+#ifdef _WIN32
   {
-    // Ask once what the graphics chip can do. Without OpenGL 3.2 core (a Raspberry Pi 5 has 3.1)
+    // Ask once what the graphics chip can do. Without OpenGL 3.2 core (old chips, remote desktop)
     // a plain compatible context is needed; half a core context cannot draw.
     QOpenGLContext probe;
     probe.setFormat(fmt);
