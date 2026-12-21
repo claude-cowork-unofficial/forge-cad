@@ -18,6 +18,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -64,7 +65,8 @@ QLineEdit* numEdit(const QJsonValue& val, bool length, std::function<void(QJsonV
   auto* e = new QLineEdit;
   if (val.isDouble()) e->setText(fmtNum(length ? S.toDisplay(val.toDouble()) : val.toDouble()));
   else e->setText(fieldText(val));
-  e->setMinimumWidth(70);
+  e->setMinimumWidth(36);
+  e->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
   auto last = std::make_shared<QString>(e->text());
   auto commit = [e, length, onCommit, minV, last]() {
     const QString t = e->text().trimmed();
@@ -180,12 +182,14 @@ MainWindow::MainWindow() {
   panelArea_ = new QScrollArea;
   panelArea_->setWidgetResizable(true);
   panelArea_->setFrameShape(QFrame::NoFrame);
+  panelArea_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  panelArea_->setMinimumWidth(300);
   pv->addWidget(panelArea_);
   split->addWidget(props);
   split->setStretchFactor(0, 0);
   split->setStretchFactor(1, 1);
   split->setStretchFactor(2, 0);
-  split->setSizes({230, 900, 300});
+  split->setSizes({220, 900, 320});
   v->addWidget(split, 1);
   setCentralWidget(central);
 
@@ -825,7 +829,7 @@ QWidget* MainWindow::selectionPanel() {
   // colors
   {
     auto* grid = new QWidget;
-    auto* gl = new QHBoxLayout(grid);
+    auto* gl = new QGridLayout(grid);
     gl->setContentsMargins(0, 0, 0, 0);
     gl->setSpacing(3);
     for (int i = 0; i < PALETTE.size(); i++) {
@@ -842,7 +846,7 @@ QWidget* MainWindow::selectionPanel() {
         A.doc["look"] = l;
         A.changed();
       });
-      gl->addWidget(c);
+      gl->addWidget(c, i / 7, i % 7);
     }
     auto* more = new QToolButton;
     more->setText("...");
@@ -857,8 +861,8 @@ QWidget* MainWindow::selectionPanel() {
       A.doc["look"] = l;
       A.changed();
     });
-    gl->addWidget(more);
-    gl->addStretch(1);
+    gl->addWidget(more, 1, 6);
+    gl->setColumnStretch(7, 1);
     v->addWidget(grid);
   }
   // exact shape: sizes, position and rotation
@@ -914,7 +918,6 @@ QWidget* MainWindow::selectionPanel() {
             A.updateFeature(id, QJsonObject{{key, a}});
           });
           e->setToolTip(QString("XYZ").mid(i, 1));
-          e->setMinimumWidth(50);
           rl->addWidget(e);
         }
         return withUnit(row, isLen ? S.lenUnit() : "deg");
@@ -1256,10 +1259,14 @@ void MainWindow::startPlace(const QString& kind, bool hole) {
     PickResult r = viewer_->pick(pos);
     gp_Pnt p;
     double base = 0;
-    if (!r.bodyId.isEmpty()) { p = r.point; base = r.point.Z(); }
-    else if (!viewer_->planeHit(pos, 0, p)) return false;
     double snap = App::I().doc.value("settings").toObject().value("snap").toDouble(1);
     auto sn = [snap](double v) { return snap > 0 ? std::round(v / snap) * snap : v; };
+    if (!r.bodyId.isEmpty()) {
+      p = r.point;
+      // sit exactly on the top face; on a side face, snap the height too
+      const BodyOut* b = App::I().body(r.bodyId);
+      base = b && std::fabs(p.Z() - b->props.zmax) < 0.05 ? b->props.zmax : sn(p.Z());
+    } else if (!viewer_->planeHit(pos, 0, p)) return false;
     out = gp_Pnt(sn(p.X()), sn(p.Y()), base + halfH);
     return true;
   };

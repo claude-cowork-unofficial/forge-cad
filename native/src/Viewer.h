@@ -40,7 +40,7 @@ class Viewer : public QOpenGLWidget, public AIS_ViewController {
   void fitAll(const QStringList& ids = {});
   void homeView();
   void setProjection(bool perspective);
-  void redraw() { update(); }
+  void redraw() { if (!view_.IsNull()) view_->Invalidate(); update(); }  // after the scene changes; update() alone keeps the old picture
 
   PickResult pick(const QPoint& pos);  // widget coordinates
   gp_Lin rayAt(const QPoint& pos) const;

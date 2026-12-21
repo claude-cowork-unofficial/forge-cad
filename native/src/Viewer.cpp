@@ -36,6 +36,8 @@
 #include <Prs3d_ShadingAspect.hxx>
 #include <SelectMgr_EntityOwner.hxx>
 #include <StdSelect_ViewerSelector3d.hxx>
+#include <V3d_AmbientLight.hxx>
+#include <V3d_DirectionalLight.hxx>
 #include <gp_Pln.hxx>
 #include <IntAna_IntConicQuad.hxx>
 
@@ -137,8 +139,15 @@ Viewer::Viewer(QWidget* parent) : QOpenGLWidget(parent) {
   driver->ChangeOptions().buffersOpaqueAlpha = true;
   driver->ChangeOptions().useSystemBuffer = false;
   viewer_ = new V3d_Viewer(driver);
-  viewer_->SetDefaultLights();
-  viewer_->SetLightOn();
+  Handle(V3d_DirectionalLight) sun = new V3d_DirectionalLight(gp_Dir(-0.35, 0.45, -1), Quantity_NOC_WHITE);
+  sun->SetHeadlight(Standard_False);
+  sun->SetIntensity(1.1f);
+  Handle(V3d_DirectionalLight) head = new V3d_DirectionalLight(V3d_Zneg, Quantity_NOC_WHITE);
+  head->SetHeadlight(Standard_True);
+  head->SetIntensity(1.0f);
+  Handle(V3d_AmbientLight) amb = new V3d_AmbientLight(Quantity_NOC_WHITE);
+  amb->SetIntensity(1.5f);
+  for (const Handle(V3d_Light)& l : {Handle(V3d_Light)(sun), Handle(V3d_Light)(head), Handle(V3d_Light)(amb)}) { viewer_->AddLight(l); viewer_->SetLightOn(l); }
   viewer_->SetDefaultViewProj(V3d_XposYnegZpos);
   ctx_ = new AIS_InteractiveContext(viewer_);
   ctx_->SetAutomaticHilight(Standard_True);
@@ -217,7 +226,7 @@ Graphic3d_Vec2i Viewer::dev(const QPoint& p) const {
 
 void Viewer::initializeGL() {
   const Graphic3d_Vec2i size(int(width() * devicePixelRatioF()), int(height() * devicePixelRatioF()));
-  Aspect_Drawable win = (Aspect_Drawable)winId();
+  Aspect_Drawable win = (Aspect_Drawable)window()->winId();  // the top-level window: winId() here would split off a native child and blank the rest
 #ifdef _WIN32
   HDC dc = wglGetCurrentDC();
   win = (Aspect_Drawable)WindowFromDC(dc);
@@ -251,7 +260,7 @@ void Viewer::paintGL() {
     p.drawText(rect(), Qt::AlignCenter, "OpenGL 3.3 is not available on this computer, so the 3D view cannot start.\nUpdate the graphics driver and try again.");
     return;
   }
-  Aspect_Drawable win = (Aspect_Drawable)winId();
+  Aspect_Drawable win = (Aspect_Drawable)window()->winId();  // the top-level window: winId() here would split off a native child and blank the rest
 #ifdef _WIN32
   HDC dc = wglGetCurrentDC();
   win = (Aspect_Drawable)WindowFromDC(dc);
@@ -312,8 +321,11 @@ void Viewer::applyMouseMap() {
 
 void Viewer::applySettings() {
   const Settings& S = Settings::get();
-  view_->SetBgGradientColors(qcolor(S.theme == "light" ? S.bgTop : S.bgTop.darker(240)),
-                             qcolor(S.theme == "light" ? S.bgBottom : S.bgBottom.darker(180)), Aspect_GradientFillMethod_Vertical, false);
+  // the dark theme has its own background unless the colors were changed in Settings
+  const Settings defaults;
+  const bool own = S.bgTop != defaults.bgTop || S.bgBottom != defaults.bgBottom;
+  const QColor top = S.theme == "light" || own ? S.bgTop : QColor("#262c33"), bottom = S.theme == "light" || own ? S.bgBottom : QColor("#4a545f");
+  view_->SetBgGradientColors(qcolor(top), qcolor(bottom), Aspect_GradientFillMethod_Vertical, false);
   plate_->size = S.plateSize;
   plate_->minor = S.gridMinor;
   plate_->every = std::max(1, S.gridMajorEvery);
@@ -324,12 +336,12 @@ void Viewer::applySettings() {
   setProjection(S.perspective);
   applyMouseMap();
   styleBodies();
-  update();
+  redraw();
 }
 
 void Viewer::setProjection(bool perspective) {
   view_->Camera()->SetProjectionType(perspective ? Graphic3d_Camera::Projection_Perspective : Graphic3d_Camera::Projection_Orthographic);
-  update();
+  redraw();
 }
 
 QString Viewer::bodyOf(const Handle(AIS_InteractiveObject)& o) const {
@@ -390,7 +402,7 @@ void Viewer::styleBodies() {
       ctx_->Redisplay(s, false);
     }
   }
-  update();
+  redraw();
 }
 
 void Viewer::homeView() {
@@ -415,7 +427,7 @@ void Viewer::fitAll(const QStringList& ids) {
     box.Update(-P, -P, 0, P, P, 10);
   }
   view_->FitAll(box, 0.15);
-  update();
+  redraw();
 }
 
 gp_Lin Viewer::rayAt(const QPoint& pos) const {
@@ -475,10 +487,10 @@ void Viewer::moveGhost(const gp_Trsf& t) {
   if (ghost_.IsNull()) return;
   if (!ctx_->IsDisplayed(ghost_)) ctx_->Display(ghost_, AIS_Shaded, -1, false);
   ctx_->SetLocation(ghost_, TopLoc_Location(t));
-  update();
+  redraw();
 }
 void Viewer::clearGhost() {
-  if (!ghost_.IsNull()) { ctx_->Remove(ghost_, false); ghost_.Nullify(); update(); }
+  if (!ghost_.IsNull()) { ctx_->Remove(ghost_, false); ghost_.Nullify(); redraw(); }
 }
 
 void Viewer::setGizmo(const QString& mode) {
@@ -489,10 +501,10 @@ void Viewer::setGizmo(const QString& mode) {
 void Viewer::refreshGizmo() {
   if (!manip_.IsNull()) { manip_->Detach(); ctx_->Remove(manip_, false); manip_.Nullify(); }
   App& A = App::I();
-  if (gizmoMode_.isEmpty() || A.sel.isEmpty()) { update(); return; }
+  if (gizmoMode_.isEmpty() || A.sel.isEmpty()) { redraw(); return; }
   Handle(AIS_ManipulatorObjectSequence) seq = new AIS_ManipulatorObjectSequence();
   for (const auto& id : A.sel) if (shapes_.contains(id) && !A.isHidden(id)) seq->Append(shapes_[id]);
-  if (seq->IsEmpty()) { update(); return; }
+  if (seq->IsEmpty()) { redraw(); return; }
   manip_ = new AIS_Manipulator();
   manip_->SetPart(AIS_MM_Scaling, Standard_False);
   manip_->SetPart(AIS_MM_TranslationPlane, Standard_False);
@@ -501,12 +513,14 @@ void Viewer::refreshGizmo() {
   manip_->SetModeActivationOnDetection(Standard_True);
   AIS_Manipulator::OptionsForAttach opt;
   opt.SetAdjustPosition(Standard_True);
-  opt.SetAdjustSize(Standard_True);
+  opt.SetAdjustSize(Standard_False);
   opt.SetEnableModes(Standard_True);
-  manip_->Attach(seq, opt);
+  // constant size on screen, drawn over the part
   manip_->SetZoomPersistence(Standard_True);
-  manip_->SetSize(110);
-  update();
+  manip_->SetSize(Standard_ShortReal(95 * devicePixelRatioF()));
+  manip_->SetZLayer(Graphic3d_ZLayerId_Topmost);
+  manip_->Attach(seq, opt);
+  redraw();
 }
 
 QImage Viewer::screenshot() { return grabFramebuffer(); }
@@ -561,7 +575,7 @@ void Viewer::dragBodiesTo(const QPoint& pos) {
     if (shapes_.contains(id)) ctx_->SetLocation(shapes_[id], TopLoc_Location(dragTrsf_));
   if (!manip_.IsNull()) ctx_->SetLocation(manip_, TopLoc_Location(dragTrsf_));
   emit hoverInfo(QString("Moving  X %1  Y %2").arg(Settings::get().len(d.X()), Settings::get().len(d.Y())));
-  update();
+  redraw();
 }
 
 void Viewer::mouseMoveEvent(QMouseEvent* e) {
@@ -596,7 +610,7 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
         }
         manip_->Transform(t);
         dragTrsf_ = t;
-        update();
+        redraw();
       }
       return;
     }
@@ -645,7 +659,7 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
       if (dragTrsf_.TranslationPart().Modulus() > 1e-9) emit transformCommitted(dragIds_, dragTrsf_);
       else for (const auto& id : dragIds_) if (shapes_.contains(id)) ctx_->ResetLocation(shapes_[id]);
       emit hoverInfo({});
-      update();
+      redraw();
       return;
     case Drag::View:
     case Drag::None: {

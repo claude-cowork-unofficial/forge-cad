@@ -198,6 +198,7 @@ QString App::bodyColor(const QString& id) const {
   if (!c.isEmpty()) return c;
   QString src = id.section('.', 0, 0);
   QJsonObject f = featureById(src);
+  if (hasPreview && preview.value("id").toString() == src) f = preview;
   QString ft = f.value("type").toString();
   if ((ft == "copy" || ft == "mirror" || ft == "pattern") && id != src) {
     // copies take the color of the body they came from
