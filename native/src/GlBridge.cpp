@@ -7,6 +7,7 @@
 #endif
 #include <OpenGl_Context.hxx>
 #include <OpenGl_FrameBuffer.hxx>
+#include <OpenGl_GlCore20.hxx>
 #include <OpenGl_GraphicDriver.hxx>
 #include <OpenGl_View.hxx>
 #include <OpenGl_Window.hxx>
@@ -52,15 +53,32 @@ bool GlBridge::needsAttach(const Handle(V3d_View)& view, Aspect_Drawable topLeve
   return view->Window()->NativeHandle() != nativeWindow(topLevel);
 }
 
+static Handle(OpenGl_Context) contextOf(const Handle(V3d_View)& view) { return ((OpenGl_View*)view->View().get())->GlWindow()->GetGlContext(); }
+
 bool GlBridge::beginFrame(const Handle(V3d_View)& view) {
-  Handle(OpenGl_Context) glCtx = ((OpenGl_View*)view->View().get())->GlWindow()->GetGlContext();
+  Handle(OpenGl_Context) glCtx = contextOf(view);
+  // Qt and OpenCascade share this context, so neither may trip over what the other left behind.
+  // A leftover error would make OpenCascade throw away the next part it uploads.
+  for (int i = 0; i < 16 && glCtx->core11fwd->glGetError() != GL_NO_ERROR; i++) {}
+  if (glCtx->core20fwd) glCtx->core20fwd->glUseProgram(0);
+  glCtx->core11fwd->glBindTexture(GL_TEXTURE_2D, 0);
+  glCtx->core11fwd->glDisable(GL_BLEND);
   Handle(OpenGl_FrameBuffer) fbo = glCtx->DefaultFrameBuffer();
   if (fbo.IsNull()) { fbo = new OpenGl_FrameBuffer(); glCtx->SetDefaultFrameBuffer(fbo); }
   if (!fbo->InitWrapper(glCtx)) return false;
+  glCtx->SetDefaultFrameBuffer(Handle(OpenGl_FrameBuffer)());
+  glCtx->SetDefaultFrameBuffer(fbo);
   Handle(Aspect_NeutralWindow) w = Handle(Aspect_NeutralWindow)::DownCast(view->Window());
   Graphic3d_Vec2i oldSize;
   w->Size(oldSize.x(), oldSize.y());
   const Graphic3d_Vec2i newSize = fbo->GetVPSize();
   if (newSize != oldSize) { w->SetSize(newSize.x(), newSize.y()); view->MustBeResized(); view->Invalidate(); }
   return true;
+}
+
+void GlBridge::endFrame(const Handle(V3d_View)& view) {
+  Handle(OpenGl_Context) glCtx = contextOf(view);
+  glCtx->core11fwd->glPixelStorei(GL_PACK_ALIGNMENT, 4);  // Qt expects the defaults, or its text gets garbled
+  glCtx->core11fwd->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  if (glCtx->core15fwd) glCtx->core15fwd->glActiveTexture(GL_TEXTURE0);
 }

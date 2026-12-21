@@ -52,6 +52,11 @@ target_link_libraries(ForgeCAD PRIVATE
   Qt6::Core Qt6::Gui Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Svg Qt6::Concurrent
   ${OCC_LIBS})
 
+if(DEFINED ENV{GITHUB_SHA})
+  string(SUBSTRING "$ENV{GITHUB_SHA}" 0 7 FORGE_SHA)
+  set_source_files_properties(src/SelfTest.cpp PROPERTIES COMPILE_DEFINITIONS "FORGE_BUILD=\"${FORGE_SHA}\"")
+endif()
+
 if(WIN32)
   target_link_libraries(ForgeCAD PRIVATE opengl32)
   target_compile_definitions(ForgeCAD PRIVATE NOMINMAX _USE_MATH_DEFINES WNT)

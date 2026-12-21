@@ -1,6 +1,9 @@
 // `ForgeCAD --selftest <folder>`: builds a small model through the real app, checks the
 // geometry, exports and re-imports STEP, saves a screenshot, writes report.txt, then exits.
 #include "Doc.h"
+#ifndef FORGE_BUILD
+#define FORGE_BUILD "local"
+#endif
 #include "MainWindow.h"
 #include "Viewer.h"
 
@@ -98,7 +101,7 @@ int runSelfTest(MainWindow* w, const QString& outDir) {
         QFile out(outDir + "/report.txt");
         if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
           QTextStream ts(&out);
-          ts << "Forge CAD native self test\n";
+          ts << "Forge CAD native self test, build " << FORGE_BUILD << "\n";
           ts << "OpenGL renderer: " << w->viewer()->property("glinfo").toString() << "\n";
           for (const auto& line : *report) ts << line << "\n";
           ts << (*failures ? "RESULT FAIL\n" : "RESULT PASS\n");

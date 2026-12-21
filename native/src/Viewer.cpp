@@ -202,6 +202,7 @@ void Viewer::initializeGL() {
               QString::fromLatin1(reinterpret_cast<const char*>(QOpenGLWidget::context()->functions()->glGetString(GL_RENDERER)))));
   glOk_ = GlBridge::attach(view_, (Aspect_Drawable)window()->winId(), int(width() * devicePixelRatioF()), int(height() * devicePixelRatioF()), coreProfile_, first);
   if (!glOk_) return;
+  makeCurrent();  // attaching leaves another drawing target bound; put Qt's back
   if (first) {
     applySettings();
     ctx_->Display(plate_, 0, -1, false);
@@ -223,6 +224,7 @@ void Viewer::paintGL() {
   if (!GlBridge::beginFrame(view_)) return;
   view_->InvalidateImmediate();
   FlushViewEvents(ctx_, view_, true);
+  GlBridge::endFrame(view_);
 }
 
 void Viewer::handleViewRedraw(const Handle(AIS_InteractiveContext)& ctx, const Handle(V3d_View)& view) {

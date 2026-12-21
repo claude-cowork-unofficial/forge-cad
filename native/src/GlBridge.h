@@ -12,4 +12,5 @@ bool attach(const Handle(V3d_View)& view, Aspect_Drawable topLevel, int w, int h
 bool needsAttach(const Handle(V3d_View)& view, Aspect_Drawable topLevel);
 // Point the view at the framebuffer that is bound now and follow its size.
 bool beginFrame(const Handle(V3d_View)& view);
+void endFrame(const Handle(V3d_View)& view);
 }
