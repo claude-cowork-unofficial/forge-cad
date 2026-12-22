@@ -45,6 +45,7 @@ class MainWindow : public QMainWindow {
   bool demoResult(double* a, double* b) const;
   void endDemo() { cancelTool(); }
   void beginSketchOn(const QJsonObject& plane) { openSketch(plane, {}); }
+  void moveParts(const QStringList& ids, const gp_Trsf& t) { commitTransform(ids, t); }
   void finishSketchNow() { finishSketch(); }
   Sketcher* sketcher() const { return sketcher_; }
 

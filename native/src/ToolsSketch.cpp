@@ -210,6 +210,7 @@ void MainWindow::openSketch(const QJsonObject& plane, const QString& editId, con
   viewer_->setGizmo("");
   tool_ = "sketch";
   sketchEditId_ = editId;
+  if (!editId.isEmpty()) { A.stopAfter = editId; A.rebuild(); }
   QSet<QString> all;
   for (const auto& b : A.bodies) all << b.id;
   viewer_->setFaded(all);
@@ -229,6 +230,7 @@ void MainWindow::cancelSketch() {
   viewer_->setFaded({});
   tool_.clear();
   sketchEditId_.clear();
+  if (!App::I().stopAfter.isEmpty()) { App::I().stopAfter.clear(); App::I().rebuild(); }
   { QSignalBlocker b(tabs_); if (tabs_->tabText(0) == "Sketch") tabs_->removeTab(0); tabs_->setCurrentIndex(0); }
   tab_ = tabs_->tabText(0);
   updateCommandStates();

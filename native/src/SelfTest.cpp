@@ -221,6 +221,27 @@ int runSelfTest(MainWindow* w, const QString& outDir) {
   });
   R->then(700, [=]() { grab("tools"); });
 
+  // ---- a cut has to follow when its part is moved, and an edited step hides the later ones
+  R->then(100, [=]() {
+    load("Move after cut", {prim("f1", "box", {{"w", 40}, {"d", 40}, {"h", 20}, {"r", 0}}, {0, 0, 10}), sketch("f2", sk2::standardPlane("XY", 20), {circle(10, 0, 5)}),
+                            O{{"id", "f3"}, {"type", "extrude"}, {"sketch", "f2"}, {"prof", A_{}}, {"dist", -8}, {"mode", "one"}, {"op", "cut"}}});
+  });
+  R->wait(ready, 20000, [=]() {
+    R->check(App::I().isReferenced("f1", "f1"), "a cut counts as using the part it cuts");
+    gp_Trsf t;
+    t.SetTranslation(gp_Vec(100, 0, 0));
+    *built = false;
+    w->moveParts({"f1"}, t);
+  });
+  R->wait(ready, 20000, [=]() {
+    const BodyOut* b = App::I().body("f1");
+    R->check(b && std::fabs(b->props.volume - (32000 - M_PI * 25 * 8)) < 0.05 && std::fabs(b->props.com.X() - 100) < 1, "the hole moved along with its part");
+    *built = false;
+    App::I().stopAfter = "f1";
+    App::I().rebuild();
+  });
+  R->wait(ready, 20000, [=]() { R->close(volume("f1"), 32000, 1e-3, "looking back at the first step, mm3"); App::I().stopAfter.clear(); });
+
   // ---- drawing with the mouse
   R->then(100, [=]() { load("Sketch", {}); });
   R->wait(ready, 20000, [=]() { w->beginSketchOn(sk2::standardPlane("XY")); });

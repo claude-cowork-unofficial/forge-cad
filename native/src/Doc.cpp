@@ -169,10 +169,17 @@ QSet<QString> App::refsOf(const QJsonObject& f) {
 }
 
 bool App::isReferenced(const QString& bodyId, const QString& exceptFeature) const {
+  const QString src = bodyId.section('.', 0, 0);
+  bool made = false;  // steps before the body cannot depend on it
   for (const auto& v : features()) {
     QJsonObject f = v.toObject();
-    if (f.value("id").toString() == exceptFeature) continue;
+    const QString id = f.value("id").toString();
+    if (id == src) made = true;
+    if (id == exceptFeature) continue;
     if (refsOf(f).contains(bodyId)) return true;
+    // a cut or join without named parts works on whatever it touches, so it counts for every earlier part
+    const QString op = f.value("op").toString();
+    if (made && id != src && f.value("type").toString() != "combine" && (op == "cut" || op == "join" || op == "intersect") && f.value("targets").toArray().isEmpty()) return true;
   }
   return false;
 }
@@ -244,6 +251,9 @@ QJsonArray App::effectiveFeatures() const {
         if (out[i].toObject().value("id").toString() == previewReplaceId) { out[i] = preview; break; }
     } else out.append(preview);
   }
+  if (!stopAfter.isEmpty())
+    for (int i = 0; i < out.size(); i++)
+      if (out[i].toObject().value("id").toString() == stopAfter) { while (out.size() > i + 1) out.removeLast(); break; }
   return out;
 }
 

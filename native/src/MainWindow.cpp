@@ -1058,6 +1058,8 @@ void MainWindow::featureDialog(const QString& icon, const QString& title, QJsonO
     if (dlgNotReady_ && !dlgNotReady_(*work).isEmpty()) { App::I().clearPreview(); return; }
     App::I().setPreview(dlgPreview_ ? dlgPreview_(*work) : *work, editId);
   };
+  App::I().stopAfter = editId;  // look at the part as it was at this step
+  if (!editId.isEmpty()) App::I().rebuild();
   g_liveFields = true;
   build(*work, form, changed);
   g_liveFields = false;
@@ -1091,9 +1093,11 @@ void MainWindow::featureDialog(const QString& icon, const QString& title, QJsonO
     A.hasPreview = false;
     A.preview = {};
     A.previewReplaceId.clear();
+    A.stopAfter.clear();
     if (editId.isEmpty()) A.addFeature(f);
     else A.replaceFeature(f);
-    if (editId.isEmpty() && f.value("op").toString("new") == "new" && A.body(id)) { A.sel = {id}; A.selFeature.clear(); }
+    A.selFeature.clear();
+    if (editId.isEmpty() && f.value("op").toString("new") == "new" && A.body(id)) A.sel = {id};
     endDialog();
     emit A.selectionChanged();
     if (unseen) {
@@ -1115,6 +1119,7 @@ void MainWindow::endDialog() {
   dialogOpen_ = false;
   dlgNotReady_ = nullptr;
   dlgPreview_ = nullptr;
+  if (!App::I().stopAfter.isEmpty()) { App::I().stopAfter.clear(); App::I().rebuild(); }
   clearToolScene();
   refreshPanel();
   refreshBodyHandles();
@@ -1505,6 +1510,16 @@ void MainWindow::commitTransform(const QStringList& ids, const gp_Trsf& t) {
   if (ids.isEmpty()) return;
   App& A = App::I();
   M4 m = fromTrsf(t);
+  // sketches drawn on a part and not used yet travel with it
+  auto carrySketches = [&](QJsonArray& feats) {
+    for (int i = 0; i < feats.size(); i++) {
+      QJsonObject f = feats[i].toObject();
+      if (f.value("type").toString() != "sketch" || !ids.contains(f.value("on").toString()) || sketchUsed(f.value("id").toString())) continue;
+      const sk2::Plane p = sk2::planeOf(f.value("plane").toObject());
+      f["plane"] = sk2::planeJson(p.o.Transformed(t), p.x.Transformed(t), p.n.Transformed(t));
+      feats[i] = f;
+    }
+  };
   bool allPrims = true;
   for (const auto& id : ids) {
     QJsonObject f = A.featureById(id);
@@ -1526,6 +1541,7 @@ void MainWindow::commitTransform(const QStringList& ids, const gp_Trsf& t) {
       f["rot"] = arr3(e[0], e[1], e[2]);
       feats[i] = f;
     }
+    carrySketches(feats);
     A.doc["features"] = feats;
     A.changed();
     return;
@@ -1545,6 +1561,9 @@ void MainWindow::commitTransform(const QStringList& ids, const gp_Trsf& t) {
     }
   }
   A.addFeature(QJsonObject{{"id", A.uid()}, {"type", "move"}, {"bodies", QJsonArray::fromStringList(ids)}, {"m", m4ToJson(m)}});
+  QJsonArray after = A.features();
+  carrySketches(after);
+  if (after != A.features()) { A.doc["features"] = after; A.changed(); }
 }
 
 void MainWindow::deleteSelection() {

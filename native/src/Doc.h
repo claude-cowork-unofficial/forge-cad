@@ -30,6 +30,7 @@ class App : public QObject {
   bool hasPreview = false;
   QJsonObject preview;          // feature shown live while a tool dialog is open
   QString previewReplaceId;     // when editing an existing feature
+  QString stopAfter;            // while an old step is edited: later steps are left out of the view
   QVector<BodyOut> bodies;
   QHash<QString, int> bodyIndex;
   QHash<QString, FeatStatus> status;
