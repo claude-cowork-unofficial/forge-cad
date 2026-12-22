@@ -84,13 +84,16 @@ See `NOTICES.md`.
 
 ## Native version (C++, no web engine)
 
-`native/` is a ground-up native rewrite: C++17 with Qt 6 Widgets for the window and
-OpenCascade for both the geometry and the 3D view. It opens the same `.forgecad` project
-files. GitHub Actions builds it for Windows x64, Linux x64 and arm64 (AppImage) and macOS
-(Apple Silicon and Intel), runs a self test on each, and publishes the results on the
-`native-latest` release. See `native/DESIGN.md` for the roadmap.
+`native/` is a ground-up native rewrite: C++17 with Qt 6 Widgets for the window and OpenCascade for geometry and drawing. Tools:
 
-Build it yourself:
+- Shapes, holes, groups, move, turn and resize handles, align, mirror, pattern, combine
+- Sketches with snapping and typed sizes, extrude, revolve, loft, sweep
+- Text in any font, hull, fillet, chamfer, shell, draft
+- Screw holes (M2 to M12, heads, heat-set inserts) and real modeled threads
+- Measure, section view, 3D print prep with overhang view, STEP, 3MF and STL export
+- Stress test and wind tunnel
+
+Builds are attached to the `native-latest` release. See `native/DESIGN.md` for how it is put together.
 
     cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release
     cmake --build native/build

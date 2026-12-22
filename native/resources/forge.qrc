@@ -1,6 +1,10 @@
 <RCC>
   <qresource prefix="/">
     <file>icons/box.svg</file>
+    <file>icons/holetool.svg</file>
+    <file>icons/thread.svg</file>
+    <file>icons/sweep.svg</file>
+    <file>icons/loft.svg</file>
     <file>icons/cylinder.svg</file>
     <file>icons/sphere.svg</file>
     <file>icons/hemisphere.svg</file>
@@ -74,5 +78,10 @@
     <file>icons/text.svg</file>
     <file>icons/print.svg</file>
     <file>forge.png</file>
+    <file>fonts/Roboto_700Bold.ttf</file>
+    <file>fonts/Roboto_400Regular.ttf</file>
+    <file>fonts/RobotoMono_700Bold.ttf</file>
+    <file>fonts/BebasNeue_400Regular.ttf</file>
+    <file>fonts/Pacifico_400Regular.ttf</file>
   </qresource>
 </RCC>

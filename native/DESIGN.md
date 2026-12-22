@@ -31,16 +31,26 @@ and publishes zips/AppImages to the `native-latest` release.
 | 3 | Document, .forgecad compat, undo/redo, autosave, parameters | 6 | done |
 | 4 | Kernel core: shapes, booleans, group/holes, move/copy/scale/mirror/pattern/combine/import | 8 | done |
 | 5 | Main window: ribbon, browser, timeline, property panel, status bar, themes | 8 | done |
-| 6 | Placement, selection, gizmo move/rotate, resize handles, trash, nudge | 7 | done except resize handles and trash |
+| 6 | Placement, selection, gizmo move/rotate, resize handles, trash, nudge | 7 | done |
 | 7 | STEP import/export with names, colors, manifold checks | 3 | done |
-| 8 | Sketcher | 10 | |
-| 9 | Extrude, revolve, fillet, chamfer, shell, draft, hull with picking + drag arrows | 8 | fillet, chamfer, shell done |
-| 10 | Text/engrave, loft, sweep, holes, threads | 8 | |
-| 11 | Print prep: lay flat, overhang view, bed, STL/3MF | 4 | |
-| 12 | Settings dialog: units, grid, mouse/keys, look, defaults | 5 | done; printer, material and mesh defaults wait for their tools |
-| 13 | Measure, section, align | 3 | |
-| 14 | Stress test (FEA port) | 8 | |
-| 15 | Wind tunnel (LBM port) | 8 | |
-| 16 | Polish and tests | 3 | |
+| 8 | Sketcher | 10 | done |
+| 9 | Extrude, revolve, fillet, chamfer, shell, draft, hull with picking + drag arrows | 8 | done |
+| 10 | Text/engrave, loft, sweep, holes, threads | 8 | done |
+| 11 | Print prep: lay flat, overhang view, bed, STL/3MF | 4 | done |
+| 12 | Settings dialog: units, grid, mouse/keys, look, defaults | 5 | done |
+| 13 | Measure, section, align | 3 | done |
+| 14 | Stress test (FEA port) | 8 | done |
+| 15 | Wind tunnel (LBM port) | 8 | done |
+| 16 | Polish and tests | 3 | in progress |
 
 Quarter mark = parts 1-4 done plus a usable main window (part 5) and STEP export (part 7).
+
+## Where things live
+
+- `Kernel`, `Solids`, `Sketch2D`: all geometry. `Solids` builds text, loft, sweep, holes, threads and hull. Threads are cut in short pieces and checked against the exact volume.
+- `Mesh`: triangles for STL, 3MF, stress and pressure colors. Exports are retried with other settings until the mesh is watertight and manifold.
+- `Fea`, `Aero`, `Par.h`: the two solvers and their thread pool.
+- `Viewer`: the 3D view. `Overlay`: drag handles, size tags and legends on top of it. `SceneObjs`: colored meshes and line bundles.
+- `Sketcher`: drawing mode. `ToolsSketch`, `ToolsParts`, `ToolsInspect`, `ToolsSim`: the tools, as members of `MainWindow`.
+
+A tool opens a dialog with a live preview (`featureDialog`) or its own panel (`beginTool`). Both clean up through `clearToolScene`.

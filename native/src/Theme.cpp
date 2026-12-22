@@ -125,7 +125,7 @@ QLineEdit[bad="true"] { border-color: #e5484d; }
 QPushButton { background: %3; border: 1px solid %4; border-radius: 6px; padding: 6px 14px; }
 QPushButton:hover { background: %8; }
 QPushButton[primary="true"] { background: %9; color: #fff; border-color: %9; font-weight: 600; }
-QPushButton:disabled { color: %6; }
+QPushButton:disabled, QPushButton[primary="true"]:disabled { color: %6; background: %3; border-color: %4; }
 QListWidget#settingsNav { background: %2; border: 1px solid %4; border-radius: 6px; }
 QListWidget#settingsNav::item { padding: 8px; }
 QListWidget#settingsNav::item:selected { background: %9; color: #fff; }
@@ -138,6 +138,14 @@ QScrollBar:vertical { background: transparent; width: 10px; }
 QScrollBar::handle:vertical { background: %4; border-radius: 4px; min-height: 30px; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
 QSplitter::handle { background: %4; }
+QPushButton#opt { padding: 5px 4px; }
+QPushButton#opt:checked { background: %9; color: #fff; border-color: %9; }
+#big { font-size: 19px; font-weight: 700; }
+#sizebox { background: %2; border: 1px solid %9; border-radius: 7px; }
+QPlainTextEdit { background: %7; border: 1px solid %4; border-radius: 5px; }
+QPlainTextEdit:focus { border-color: %9; }
+QProgressBar { background: %7; border: none; border-radius: 4px; }
+QProgressBar::chunk { background: %9; border-radius: 4px; }
 #toast { background: %2; border: 1px solid %4; border-radius: 8px; padding: 8px 14px; }
 #toast[bad="true"] { border-color: #e5484d; }
 QCheckBox::indicator:checked { background: %9; border: 1px solid %9; border-radius: 3px; }

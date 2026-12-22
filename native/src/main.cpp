@@ -3,7 +3,9 @@
 #include "Theme.h"
 
 #include <QApplication>
+#include <QDir>
 #include <QFile>
+#include <QFontDatabase>
 #include <QOpenGLContext>
 #include <QSurfaceFormat>
 #include <QTimer>
@@ -53,7 +55,8 @@ int main(int argc, char** argv) {
   app.setOrganizationName("ForgeCAD");
   app.setOrganizationDomain("forgecad.app");
   app.setApplicationName("Forge CAD");
-  app.setApplicationVersion("0.3.0");
+  app.setApplicationVersion("1.0.0");
+  for (const auto& f : QDir(":/fonts").entryList({"*.ttf"})) QFontDatabase::addApplicationFont(":/fonts/" + f);  // for the text tool
   Theme::apply();
 
   QString selftest, openPath;

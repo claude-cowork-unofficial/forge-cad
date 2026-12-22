@@ -1,5 +1,7 @@
 #include "Kernel.h"
 #include "Mat.h"
+#include "Sketch2D.h"
+#include "Solids.h"
 
 #include <QElapsedTimer>
 #include <QJsonDocument>
@@ -54,6 +56,7 @@
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
 
 #include <cmath>
@@ -109,6 +112,24 @@ TopoDS_Shape fuseAll(const QVector<TopoDS_Shape>& list) {
   TopoDS_Shape s = list[0];
   for (int i = 1; i < list.size(); i++) s = boolOp('+', s, list[i]);
   return s;
+}
+
+void bboxOf(const TopoDS_Shape& s, double b[6]);
+bool bboxOverlap(const TopoDS_Shape& a, const TopoDS_Shape& b);
+// joins shapes that may touch and keeps the others as separate solids of one body
+TopoDS_Shape fuseTouching(const QVector<TopoDS_Shape>& list) {
+  QVector<TopoDS_Shape> groups;
+  for (const auto& s : list) {
+    TopoDS_Shape cur = s;
+    for (int i = 0; i < groups.size();) if (bboxOverlap(groups[i], cur)) { cur = boolOp('+', groups[i], cur); groups.removeAt(i); i = 0; } else i++;
+    groups << cur;
+  }
+  if (groups.size() == 1) return groups[0];
+  BRep_Builder b;
+  TopoDS_Compound c;
+  b.MakeCompound(c);
+  for (const auto& g : groups) for (TopExp_Explorer ex(g, TopAbs_SOLID); ex.More(); ex.Next()) b.Add(c, ex.Current());
+  return c;
 }
 
 void bboxOf(const TopoDS_Shape& s, double b[6]) {
@@ -590,13 +611,151 @@ void Kernel::evalFeature(const QJsonObject& f, State& st, const QJsonObject& loo
     if (!imports_.contains(key)) fail("The imported STEP data is missing from this project.");
     const auto& list = imports_[key];
     for (int i = 0; i < list.size(); i++) bodies.set(i == 0 ? fid : fid + "." + QString::number(i), Body{list[i], fid});
-  } else if (type == "extrude" || type == "revolve" || type == "hull" || type == "text" || type == "loft" || type == "sweep" ||
-             type == "hole" || type == "thread") {
-    fail("This step type is coming in the next native update.");
+  } else if (type == "extrude" || type == "revolve") {
+    const QString sid = f.value("sketch").toString();
+    if (!st.sketches.contains(sid)) fail("The sketch for this step is missing.");
+    const SketchRec& sk = st.sketches[sid];
+    const sk2::Plane P = sk2::planeOf(sk.plane);
+    QVector<int> which;
+    for (const auto& v : f.value("prof").toArray()) which << v.toInt();
+    const auto R = sk2::buildProfiles(sk.ents);
+    QVector<TopoDS_Shape> solids;
+    if (type == "extrude") {
+      const double d1 = num(f, "dist");
+      if (std::fabs(d1) < 1e-6) fail("Distance cannot be 0");
+      const QString mode = f.value("mode").toString("one");
+      sk2::Plane from = P;
+      gp_Vec v = gp_Vec(P.n) * d1;
+      if (mode == "sym") from.o.Translate(gp_Vec(P.n) * (-d1 / 2));
+      if (mode == "two") { const double d2 = std::fabs(num(f, "dist2")) * (d1 < 0 ? -1 : 1); from.o.Translate(gp_Vec(P.n) * -d2); v = gp_Vec(P.n) * (d1 + d2); }
+      for (const auto& fc : solids::profileFaces(from, R, which)) solids << solids::extrude(fc, v);
+    } else {
+      gp_Pnt o = P.o;
+      gp_Dir d = P.y;
+      const QJsonValue ax = f.value("axis");
+      if (ax.toString() == "x") d = P.x;
+      else if (ax.toString() != "y") {
+        const QJsonObject e = sk.ents.at(ax.isDouble() ? ax.toInt() : ax.toString().toInt()).toObject();
+        if (e.value("t").toString() != "line") fail("Pick a sketch line as the axis");
+        o = P.at(sk2::pt(e.value("a")));
+        const gp_Vec v(o, P.at(sk2::pt(e.value("b"))));
+        if (v.Magnitude() < 1e-9) fail("The axis line is too short");
+        d = gp_Dir(v);
+      }
+      double ang = std::max(-360.0, std::min(360.0, num(f, "angle", 360)));
+      if (ang == 0) ang = 360;
+      for (const auto& fc : solids::profileFaces(P, R, which)) solids << solids::revolve(fc, gp_Ax1(o, d), ang);
+    }
+    applyOp(fuseAll(solids));
+  } else if (type == "hull") {
+    QStringList ids;
+    for (const auto& id : strList(f.value("bodies"))) if (bodies.contains(id)) ids << id;
+    if (ids.isEmpty()) fail("Pick at least one body");
+    QVector<TopoDS_Shape> list;
+    for (const auto& id : ids) list << bodies.get(id).shape;
+    TopoDS_Shape s = solids::hull(list, f.value("smooth").toString("normal"));
+    if (!f.value("keep").toBool()) for (const auto& id : ids) bodies.remove(id);
+    bodies.set(fid, Body{s, fid});
+  } else if (type == "text") {
+    sk2::Plane P = sk2::planeOf(f.value("plane").toObject());
+    const sk2::P2 at = sk2::pt(f.value("at"));
+    P.o = P.at(at);
+    const double depth = num(f, "depth", 2);
+    if (std::fabs(depth) < 1e-6) fail("Depth cannot be 0");
+    const QString op = f.value("op").toString("new");
+    // cut goes into the part, everything else stands on it; both overlap the face a hair so nothing is left between
+    const double lap = op == "new" ? 0 : 0.02;
+    sk2::Plane from = P;
+    from.o.Translate(gp_Vec(P.n) * (op == "cut" ? lap : -lap));
+    const gp_Vec v = gp_Vec(P.n) * (op == "cut" ? -(depth + lap) : depth + lap);
+    QVector<TopoDS_Shape> list;
+    for (const auto& fc : solids::textFaces(f.value("text").toString(), f.value("font").toString("Roboto"), f.value("bold").toBool(), f.value("italic").toBool(), num(f, "size", 10), f.value("align").toString("center"), from, num(f, "turn"))) list << solids::extrude(fc, v);
+    if (op == "new") applyOp(fuseTouching(list));
+    else {
+      // letters one by one: far quicker and safer than fusing them first
+      QStringList targets;
+      for (const auto& t : strList(f.value("targets"))) if (bodies.contains(t)) targets << t;
+      if (targets.isEmpty()) fail("The part this text sits on is gone.");
+      for (const auto& t : targets) {
+        TopTools_ListOfShape args, tools;
+        args.Append(bodies.get(t).shape);
+        for (const auto& l : list) tools.Append(l);
+        TopoDS_Shape s;
+        if (op == "cut") { BRepAlgoAPI_Cut c; c.SetArguments(args); c.SetTools(tools); c.SetRunParallel(Standard_True); c.Build(); if (!c.IsDone() || c.HasErrors()) fail("The text could not be cut here."); s = c.Shape(); }
+        else { BRepAlgoAPI_Fuse c; c.SetArguments(args); c.SetTools(tools); c.SetRunParallel(Standard_True); c.Build(); if (!c.IsDone() || c.HasErrors()) fail("The text could not be joined here."); c.SimplifyResult(); s = c.Shape(); }
+        bodies.set(t, bodies.get(t).withShape(s));
+      }
+    }
+  } else if (type == "loft") {
+    QVector<solids::LoftSection> sec;
+    for (const auto& id : strList(f.value("sketches"))) {
+      if (!st.sketches.contains(id)) fail("A sketch for this blend is missing.");
+      sec << solids::LoftSection{sk2::planeOf(st.sketches[id].plane), sk2::buildProfiles(st.sketches[id].ents)};
+    }
+    applyOp(solids::loft(sec, f.value("ruled").toBool()));
+  } else if (type == "sweep") {
+    const QString path = f.value("path").toString(), prof = f.value("sketch").toString();
+    if (!st.sketches.contains(path)) fail("Pick a sketch to follow.");
+    solids::LoftSection sec;
+    const bool has = !prof.isEmpty();
+    if (has) { if (!st.sketches.contains(prof)) fail("The shape sketch is missing."); sec = {sk2::planeOf(st.sketches[prof].plane), sk2::buildProfiles(st.sketches[prof].ents)}; }
+    applyOp(solids::sweep(sk2::planeOf(st.sketches[path].plane), st.sketches[path].ents, has ? &sec : nullptr, num(f, "dia", 6), num(f, "wall", 0), !f.value("center").isBool() || f.value("center").toBool()));
+  } else if (type == "hole") {
+    const QString bid = f.value("body").toString();
+    const Body& b = need(bodies, bid);
+    const QJsonArray pts = f.value("points").toArray();
+    if (pts.isEmpty()) fail("Click the part to place a hole");
+    solids::HoleSpec h;
+    h.kind = f.value("kind").toString("simple");
+    h.d = num(f, "d", 3.4); h.depth = num(f, "depth", 10); h.headD = num(f, "headD", 6.5); h.headH = num(f, "headH", 3.4);
+    h.pitch = num(f, "pitch", 0.5); h.loosen = num(f, "loosen", 0.1);
+    h.through = f.value("through").toBool(); h.tip = !f.value("tip").isBool() || f.value("tip").toBool();
+    TopTools_ListOfShape args, tools;
+    args.Append(b.shape);
+    for (const auto& v : pts) {
+      const QJsonObject o = v.toObject();
+      const gp_Vec n = vec3(o.value("n"), gp_Vec(0, 0, 1));
+      for (const auto& t : solids::holeCutters(h, pnt3(o.value("p")), gp_Dir(n), b.shape)) tools.Append(t);
+    }
+    BRepAlgoAPI_Cut c;
+    c.SetArguments(args); c.SetTools(tools); c.Build();
+    if (!c.IsDone() || c.HasErrors()) fail("The hole could not be cut here.");
+    TopoDS_Shape s = unwrap(c.Shape());
+    if (h.kind == "thread") {
+      // find the freshly drilled walls and turn them into threads
+      TopTools_IndexedMapOfShape faces;
+      TopExp::MapShapes(s, TopAbs_FACE, faces);
+      int made = 0;
+      for (const auto& v : pts) {
+        const gp_Lin axis(pnt3(v.toObject().value("p")), gp_Dir(vec3(v.toObject().value("n"), gp_Vec(0, 0, 1))));
+        QVector<solids::CylInfo> walls;
+        for (int i = 1; i <= faces.Extent(); i++) {
+          solids::CylInfo ci;
+          if (!solids::cylinderOf(s, faces(i), ci) || !ci.hole || std::fabs(ci.r - h.d / 2) > 1e-6) continue;
+          if (axis.Distance(ci.ax.Location()) < 1e-5 && ci.ax.Direction().IsParallel(axis.Direction(), 1e-6)) walls << ci;
+        }
+        for (const auto& ci : walls) { s = solids::cutThread(s, ci, h.pitch, h.loosen, 0, true, false); made++; }
+      }
+      if (!made) fail("The thread could not be cut here.");
+    }
+    bodies.set(bid, need(bodies, bid).withShape(s));
+  } else if (type == "thread") {
+    const QString bid = f.value("body").toString();
+    const Body& b = need(bodies, bid);
+    TopoDS_Shape s = b.shape;
+    const auto faces = matchFaces(s, f.value("faces").toArray());
+    if (faces.isEmpty()) fail("Click a round shaft or a round hole");
+    QVector<solids::CylInfo> cy;
+    for (const auto& fc : faces) {
+      solids::CylInfo ci;
+      if (!solids::cylinderOf(s, fc, ci)) fail("Threads need a round shaft or a round hole.");
+      cy << ci;
+    }
+    for (const auto& ci : cy) s = solids::cutThread(s, ci, num(f, "pitch", 1), num(f, "loosen", 0.1), num(f, "length", 0), f.value("fromTop").toBool(), f.value("left").toBool());
+    bodies.set(bid, b.withShape(s));
   } else {
     fail("Unknown step type " + type);
   }
-  (void)applyOp;
 }
 
 RebuildOut Kernel::rebuild(const QJsonArray& feats, const QJsonObject& look) {

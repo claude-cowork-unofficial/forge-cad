@@ -226,6 +226,11 @@ QString App::featureName(const QJsonObject& f) const {
     return FEATURE_NAMES.value(t) + (op == "cut" ? " (cut)" : op == "join" ? " (join)" : "");
   }
   if (t == "import") return "Import " + f.value("name").toString();
+  if (t == "sketch") {  // numbered, so they can be told apart in lists
+    int n = 0;
+    for (const auto& v : features()) if (v.toObject().value("type").toString() == "sketch") { n++; if (v.toObject().value("id") == f.value("id")) break; }
+    return "Sketch " + QString::number(std::max(1, n));
+  }
   return FEATURE_NAMES.value(t, t);
 }
 

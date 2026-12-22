@@ -1,8 +1,11 @@
 #include "MainWindow.h"
 #include "Doc.h"
 #include "Mat.h"
+#include "Overlay.h"
 #include "Settings.h"
+#include "Sketcher.h"
 #include "Theme.h"
+#include "UiKit.h"
 #include "Viewer.h"
 
 #include <QAction>
@@ -24,6 +27,7 @@
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -33,6 +37,7 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSlider>
 #include <QSplitter>
@@ -48,109 +53,6 @@
 #include <BRepBndLib.hxx>
 #include <Bnd_Box.hxx>
 
-namespace {
-const double R4 = 10000.0;
-double r4(double v) { return std::round(v * R4) / R4; }
-
-QString fmtNum(double v, int dec = 4) {
-  QString s = QString::number(v, 'f', dec);
-  if (s.contains('.')) { while (s.endsWith('0')) s.chop(1); if (s.endsWith('.')) s.chop(1); }
-  return s == "-0" ? "0" : s;
-}
-
-bool g_liveFields = false;  // true while a tool dialog is built: its fields preview as you type
-
-// Numeric field: accepts numbers, units (10mm, 2in) and expressions with parameters.
-QLineEdit* numEdit(const QJsonValue& val, bool length, std::function<void(QJsonValue)> onCommit, double minV = -1e300) {
-  const Settings& S = Settings::get();
-  auto* e = new QLineEdit;
-  if (val.isDouble()) e->setText(fmtNum(length ? S.toDisplay(val.toDouble()) : val.toDouble()));
-  else e->setText(fieldText(val));
-  e->setMinimumWidth(36);
-  e->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-  auto last = std::make_shared<QString>(e->text());
-  auto commit = [e, length, onCommit, minV, last]() {
-    const QString t = e->text().trimmed();
-    if (t == *last) return;  // Enter and then losing focus must not commit twice
-    const Settings& S2 = Settings::get();
-    bool ok = true;
-    QJsonValue v;
-    try {
-      static const QRegularExpression plain("^-?\\d*\\.?\\d+(e-?\\d+)?$", QRegularExpression::CaseInsensitiveOption);
-      static const QRegularExpression letters("[A-Za-z_]");
-      if (plain.match(t).hasMatch()) v = length ? S2.fromDisplay(t.toDouble()) : t.toDouble();
-      else if (length && S2.units == "in" && !letters.match(t).hasMatch()) v = S2.fromDisplay(evalExpr(t, App::I().params));
-      else v = parseField(t, App::I().params);
-      double n = v.isDouble() ? v.toDouble() : evalExpr(v.toString().mid(1), App::I().params);
-      if (n < minV) throw ExprError("too small");
-    } catch (const std::exception&) { ok = false; }
-    e->setProperty("bad", !ok);
-    e->style()->unpolish(e);
-    e->style()->polish(e);
-    if (!ok) return;
-    *last = t;
-    onCommit(v);
-  };
-  QObject::connect(e, &QLineEdit::editingFinished, e, commit);
-  if (g_liveFields) {
-    auto* wait = new QTimer(e);
-    wait->setSingleShot(true);
-    wait->setInterval(250);
-    QObject::connect(e, &QLineEdit::textEdited, wait, [wait]() { wait->start(); });
-    QObject::connect(wait, &QTimer::timeout, e, commit);
-  }
-  return e;
-}
-
-QWidget* withUnit(QWidget* w, const QString& unit) {
-  if (unit.isEmpty()) return w;
-  auto* box = new QWidget;
-  auto* l = new QHBoxLayout(box);
-  l->setContentsMargins(0, 0, 0, 0);
-  l->setSpacing(4);
-  l->addWidget(w, 1);
-  auto* u = new QLabel(unit);
-  u->setObjectName("hint");
-  l->addWidget(u);
-  return box;
-}
-
-QComboBox* comboBox(const QList<QPair<QString, QString>>& items, const QString& cur, std::function<void(QString)> onChange) {
-  auto* c = new QComboBox;
-  for (const auto& it : items) c->addItem(it.second, it.first);
-  int i = c->findData(cur);
-  c->setCurrentIndex(i < 0 ? 0 : i);
-  QObject::connect(c, &QComboBox::currentIndexChanged, c, [c, onChange]() { onChange(c->currentData().toString()); });
-  return c;
-}
-
-QPixmap swatch(const QColor& c, int s = 14) {
-  QPixmap pm(s * 2, s * 2);
-  pm.setDevicePixelRatio(2);
-  pm.fill(Qt::transparent);
-  QPainter p(&pm);
-  p.setRenderHint(QPainter::Antialiasing);
-  p.setBrush(c);
-  p.setPen(QPen(QColor(0, 0, 0, 90), 1));
-  p.drawEllipse(QRectF(1, 1, s - 2, s - 2));
-  return pm;
-}
-
-QJsonArray arr3(double a, double b, double c) { return QJsonArray{r4(a), r4(b), r4(c)}; }
-
-Bnd_Box boxOf(const QStringList& ids) {
-  Bnd_Box box;
-  for (const auto& id : ids)
-    if (const BodyOut* b = App::I().body(id)) box.Update(b->props.xmin, b->props.ymin, b->props.zmin, b->props.xmax, b->props.ymax, b->props.zmax);
-  return box;
-}
-
-QStringList selIds() {
-  QStringList out;
-  for (const auto& b : App::I().bodies) if (App::I().sel.contains(b.id)) out << b.id;
-  return out;
-}
-}  // namespace
 
 MainWindow::MainWindow() {
   setWindowTitle("Forge CAD");
@@ -211,6 +113,11 @@ MainWindow::MainWindow() {
   statusBar()->addPermanentWidget(unitsLabel_);
   statusBar()->addPermanentWidget(snapBox_);
 
+  sketcher_ = new Sketcher(viewer_, this);
+  connect(sketcher_, &Sketcher::changed, this, [this]() { if (sketcher_->active() && !viewer_->overlay()->dragging()) QTimer::singleShot(0, this, [this]() { renderSketchInfo(); }); });
+  connect(sketcher_, &Sketcher::toolChanged, this, [this]() { if (sketcher_->active()) QTimer::singleShot(0, this, [this]() { if (sketcher_->active()) { renderRibbon(); renderSketchPanel(); } }); });
+  connect(sketcher_, &Sketcher::hintChanged, this, [this](const QString& t) { hint(t); });
+  setupPartDrag();
   toast_ = new QLabel(viewer_);
   toast_->setObjectName("toast");
   toast_->setWordWrap(true);
@@ -225,7 +132,10 @@ MainWindow::MainWindow() {
     viewer_->syncBodies();
     refreshTimeline();
     refreshBrowser();
+    refreshSketches();
     if (!dialogOpen_) refreshPanel();
+    refreshBodyHandles();
+    if (auto fn = toolRebuilt_) fn();
     busyLabel_->setText(QString("Rebuilt in %1 ms").arg(App::I().rebuildMs));
   });
   connect(&A, &App::docChanged, this, [this]() { refreshTimeline(); refreshTitle(); });
@@ -234,6 +144,8 @@ MainWindow::MainWindow() {
     viewer_->refreshGizmo();
     if (!dialogOpen_) refreshPanel();
     refreshBrowser();
+    refreshSketches();
+    refreshBodyHandles();
   });
   connect(&A, &App::busyChanged, this, [this](bool b) { if (b) busyLabel_->setText("Working..."); });
   connect(&A, &App::loaded, this, [this]() {
@@ -245,9 +157,10 @@ MainWindow::MainWindow() {
   });
 
   connect(viewer_, &Viewer::bodyClicked, this, [this](const QString& id, bool add) { selectBody(id, add); });
-  connect(viewer_, &Viewer::emptyClicked, this, [this]() {
+  connect(viewer_, &Viewer::emptyClicked, this, [this](const QPoint& pos) {
     if (!tool_.isEmpty() || dialogOpen_) return;
     App& A = App::I();
+    if (const QString sk = sketchAt(pos); !sk.isEmpty()) { A.sel.clear(); A.selFeature = sk; emit A.selectionChanged(); refreshTimeline(); return; }
     if (!A.sel.isEmpty() || !A.selFeature.isEmpty()) { A.sel.clear(); A.selFeature.clear(); emit A.selectionChanged(); refreshTimeline(); }
   });
   connect(viewer_, &Viewer::contextMenuAt, this, [this](const QString& id, const QPoint& p) { if (!id.isEmpty()) bodyMenu(p); });
@@ -261,6 +174,7 @@ MainWindow::MainWindow() {
   refreshPanel();
   refreshTimeline();
   refreshBrowser();
+  updateCommandStates();
   hint({});
   viewer_->setFocus();
 }
@@ -299,8 +213,44 @@ void MainWindow::buildCommands() {
   addCommand("hole.box", "Box hole", "hole", "Add a box-shaped hole", "", [this]() { startPlace("box", true); });
   addCommand("hole.round", "Round hole", "hole", "Add a round hole", "", [this]() { startPlace("cylinder", true); });
   addCommand("import", "Import STEP", "import", "Open a .step file as bodies", "Ctrl+I", [this]() { importStep(); });
-  addCommand("move", "Move", "move", "Move with arrows", "W", [this]() { viewer_->setGizmo(viewer_->gizmoMode() == "translate" ? "" : "translate"); renderRibbon(); }, true);
-  addCommand("rotate", "Rotate", "rotate", "Rotate with rings", "E", [this]() { viewer_->setGizmo(viewer_->gizmoMode() == "rotate" ? "" : "rotate"); renderRibbon(); }, true);
+  addCommand("sketch", "Sketch", "sketch", "Draw lines and curves on a plane or a flat face", "S", [this]() { startSketch(); });
+  addCommand("extrude", "Extrude", "extrude", "Pull a drawn shape into a solid, or push it in to cut", "X", [this]() { extrudeTool(); });
+  addCommand("revolve", "Revolve", "revolve", "Spin a drawn shape around a line", "", [this]() { revolveTool(); });
+  addCommand("loft", "Loft", "loft", "Blend from one sketch to another", "", [this]() { loftTool(); });
+  addCommand("sweep", "Sweep", "sweep", "Move a shape or a pipe along a drawn path", "", [this]() { sweepTool(); });
+  addCommand("text", "Text", "text", "Raised, engraved or separate letters in any font", "T", [this]() { textTool(); });
+  addCommand("hull", "Hull", "hull", "Wrap the selected shapes in one tight skin", "", [this]() { hullTool(); });
+  addCommand("holes", "Screw holes", "holetool", "Drill holes sized for screws, heads and heat-set inserts", "", [this]() { holeTool(); });
+  addCommand("thread", "Thread", "thread", "Turn a round shaft or hole into a real screw thread", "", [this]() { threadTool(); });
+  addCommand("draft", "Draft", "draft", "Tilt faces, for molds and easier printing", "", [this]() { edgeFaceTool("draft"); });
+  addCommand("align", "Align", "align", "Line parts up by their sides or middles", "L", [this]() { alignTool(); });
+  addCommand("measure", "Measure", "measure", "Sizes, distances and angles", "M", [this]() { measureTool(); });
+  addCommand("section", "Section", "section", "Cut the view open to look inside", "", [this]() { sectionTool(); });
+  addCommand("print", "3D print", "print", "Check, lay flat, find overhangs, save 3MF or STL", "", [this]() { printTool(); });
+  addCommand("stress", "Stress test", "stress", "Load a part and see where it is weak", "", [this]() { stressTool(); });
+  addCommand("wind", "Wind tunnel", "wind", "Blow air at your design: drag, lift and pressure", "", [this]() { windTool(); });
+  addCommand("file.3mf", "Export 3MF", "print", "Save a 3MF with colors for your slicer", "", [this]() { exportMesh(true); });
+  addCommand("file.stl", "Export STL", "export", "Save an STL mesh", "", [this]() { exportMesh(false); });
+  // sketch mode
+  auto skTool = [this](const QString& t, const QString& name, const QString& icon, const QString& tip, const QString& key) {
+    addCommand("sk." + t, name, icon, tip, key, [this, t]() { sketcher_->setTool(t); }, true);
+  };
+  skTool("select", "Select", "select", "Move points and curves, or type exact sizes", "V");
+  skTool("line", "Line", "line", "Connected lines", "L");
+  skTool("rect", "Rectangle", "rect", "From corner to corner", "R");
+  skTool("crect", "Center rect", "crect", "Rectangle from its middle", "");
+  skTool("circle", "Circle", "circle", "From the center", "C");
+  skTool("arc", "Arc", "arc", "Start, end, then a point it passes through", "A");
+  skTool("poly", "Polygon", "poly", "With as many sides as you like", "P");
+  skTool("slot", "Slot", "slot", "Long hole with round ends", "O");
+  addCommand("sk.cons", "Guide line", "cons", "Lines that help you draw but are not part of the shape", "G", [this]() { sketcher_->toggleConstruction(); }, true);
+  addCommand("sk.look", "Look straight", "ortho", "Face the sketch again", "", [this]() { sketcher_->lookStraight(); });
+  addCommand("sk.extrude", "Extrude", "extrude", "Finish and pull the shape into a solid", "X", [this]() { finishSketch("extrude"); });
+  addCommand("sk.revolve", "Revolve", "revolve", "Finish and spin the shape", "", [this]() { finishSketch("revolve"); });
+  addCommand("sk.finish", "Finish", "finish", "Keep the sketch and go back", "", [this]() { finishSketch(); });
+  addCommand("sk.cancel", "Cancel", "cancel", "Leave without keeping the changes", "", [this]() { cancelSketch(); });
+  addCommand("move", "Move", "move", "Move with arrows", "W", [this]() { cancelTool(); viewer_->setGizmo(viewer_->gizmoMode() == "translate" ? "" : "translate"); renderRibbon(); refreshBodyHandles(); }, true);
+  addCommand("rotate", "Rotate", "rotate", "Rotate with rings", "E", [this]() { cancelTool(); viewer_->setGizmo(viewer_->gizmoMode() == "rotate" ? "" : "rotate"); renderRibbon(); refreshBodyHandles(); }, true);
   addCommand("drop", "Drop", "import", "Drop the selection onto the build plate", "D", [this]() { dropToPlate(); });
   addCommand("duplicate", "Duplicate", "duplicate", "Copy in place", "Ctrl+D", [this]() { duplicateSelection(); });
   addCommand("group", "Group", "group", "Merge shapes; holes cut", "Ctrl+G", [this]() { groupSelection(); });
@@ -312,7 +262,7 @@ void MainWindow::buildCommands() {
   addCommand("chamfer", "Chamfer", "chamfer", "Bevel edges: click them, then set the size", "", [this]() { edgeFaceTool("chamfer"); });
   addCommand("shell", "Shell", "shell", "Hollow out a part: click the faces to leave open", "", [this]() { edgeFaceTool("shell"); });
   addCommand("scale", "Scale", "scale", "Resize evenly", "", [this]() { scaleTool(); });
-  addCommand("delete", "Delete", "delete", "Delete the selection", "Del", [this]() { deleteSelection(); });
+  addCommand("delete", "Delete", "delete", "Delete the selection", "Del", [this]() { if (sketcher_->active()) sketcher_->deleteSelected(); else deleteSelection(); });
   addCommand("fit", "Fit all", "fit", "Zoom to fit", "F", [this]() { viewer_->fitAll(selIds()); });
   addCommand("home", "Home view", "home", "Back to the start view", "Home", [this]() { viewer_->homeView(); });
   addCommand("ortho", "Flat view", "ortho", "Switch perspective / orthographic", "", [this]() {
@@ -321,14 +271,14 @@ void MainWindow::buildCommands() {
     viewer_->setProjection(Settings::get().perspective);
     renderRibbon();
   }, true);
-  addCommand("params", "Parameters", "params", "Named values you can use in any size box", "", [this]() { setPanel(paramsPanel()); });
+  addCommand("params", "Parameters", "params", "Named values you can use in any size box", "", [this]() { cancelTool(); setPanel(paramsPanel()); });
   addCommand("file.new", "New design", "new", "Start a new design", "Ctrl+N", [this]() { newDesign(); });
   addCommand("file.open", "Open", "open", "Open a project", "Ctrl+O", [this]() { openProject(); });
   addCommand("file.save", "Save", "save", "Save the project", "Ctrl+S", [this]() { saveProject(); });
   addCommand("file.saveas", "Save as", "save", "Save the project under a new name", "Ctrl+Shift+S", [this]() { savePath_.clear(); saveProject(); });
   addCommand("file.step", "Export STEP", "export", "Export real STEP (selected bodies, or all)", "Ctrl+E", [this]() { exportStep(); });
-  addCommand("undo", "Undo", "undo", "Undo", "Ctrl+Z", [this]() { cancelTool(); App::I().undo(); });
-  addCommand("redo", "Redo", "redo", "Redo", "Ctrl+Y", [this]() { cancelTool(); App::I().redo(); });
+  addCommand("undo", "Undo", "undo", "Undo", "Ctrl+Z", [this]() { if (sketcher_->active()) { sketcher_->undo(); return; } cancelTool(); App::I().undo(); });
+  addCommand("redo", "Redo", "redo", "Redo", "Ctrl+Y", [this]() { if (sketcher_->active()) { sketcher_->redo(); return; } cancelTool(); App::I().redo(); });
   addCommand("settings", "Settings", "settings", "Units, grid, mouse, keys, look and defaults", "Ctrl+,", [this]() { openSettings(); });
   addCommand("search", "Find a command", "search", "Search every tool by name", "Ctrl+K", [this]() { search_->setFocus(); search_->selectAll(); });
   addCommand("selectall", "Select all", "select", "Select every body", "Ctrl+A", [this]() {
@@ -340,7 +290,7 @@ void MainWindow::buildCommands() {
   // a second key for redo on every system
   auto* redo2 = new QAction(this);
   redo2->setShortcut(QKeySequence("Ctrl+Shift+Z"));
-  connect(redo2, &QAction::triggered, this, [this]() { App::I().redo(); });
+  connect(redo2, &QAction::triggered, this, [this]() { command("redo")->trigger(); });
   addAction(redo2);
   applyShortcuts();
 }
@@ -405,7 +355,7 @@ QWidget* MainWindow::buildFileBar() {
   search_->setPlaceholderText("Find a command (" + QKeySequence("Ctrl+K").toString(QKeySequence::NativeText) + ")");
   search_->addAction(Theme::icon("search", 16), QLineEdit::LeadingPosition);
   QStringList names;
-  for (QAction* a : commandList_) names << a->text();
+  for (QAction* a : commandList_) if (!names.contains(a->text())) names << a->text();
   auto* comp = new QCompleter(names, search_);
   comp->setCaseSensitivity(Qt::CaseInsensitive);
   comp->setFilterMode(Qt::MatchContains);
@@ -423,14 +373,15 @@ void MainWindow::runSearch(const QString& text) {
   QAction* best = nullptr;
   for (QAction* a : commandList_) {
     QString n = a->text().toLower();
-    if (n == t) { best = a; break; }
-    if (!best && n.contains(t)) best = a;
+    if (n == t && a->isEnabled()) { best = a; break; }
+    if (n.contains(t) && (!best || (!best->isEnabled() && a->isEnabled()))) best = a;
   }
   QTimer::singleShot(0, this, [this, best]() {
     search_->clear();
     viewer_->setFocus();
-    if (best) best->trigger();
-    else toast("No command matches that.", true);
+    if (!best) toast("No command matches that.", true);
+    else if (!best->isEnabled()) toast(best->objectName().startsWith("sk.") ? "That tool works inside a sketch. Press Sketch first." : "Finish the sketch first.", true);
+    else best->trigger();
   });
 }
 
@@ -444,7 +395,7 @@ QWidget* MainWindow::buildRibbon() {
   tabs_->setObjectName("tabs");
   tabs_->setDrawBase(false);
   tabs_->setExpanding(false);
-  for (const char* t : {"Create", "Modify", "Inspect"}) tabs_->addTab(t);
+  for (const char* t : {"Create", "Modify", "Inspect", "Simulate"}) tabs_->addTab(t);
   connect(tabs_, &QTabBar::currentChanged, this, [this](int i) { tab_ = tabs_->tabText(i); renderRibbon(); });
   auto* tabRow = new QWidget;
   tabRow->setObjectName("tabs");
@@ -466,15 +417,24 @@ void MainWindow::renderRibbon() {
   if (!ribbonLay_) return;
   while (QLayoutItem* it = ribbonLay_->takeAt(0)) { if (it->widget()) it->widget()->deleteLater(); delete it; }
   QList<QPair<QString, QStringList>> groups;
-  if (tab_ == "Create") {
+  if (tab_ == "Sketch") {
+    groups = {{"Draw", {"sk.line", "sk.rect", "sk.crect", "sk.circle", "sk.arc", "sk.poly", "sk.slot"}}, {"Change", {"sk.select", "sk.cons", "delete"}},
+              {"View", {"sk.look", "fit"}}, {"Make", {"sk.extrude", "sk.revolve"}}, {"Done", {"sk.finish", "sk.cancel"}}};
+  } else if (tab_ == "Create") {
     QStringList shapes;
     for (const auto& k : KIND_ORDER) shapes << "shape." + k;
-    groups = {{"Shapes", shapes}, {"Holes", {"hole.box", "hole.round"}}, {"Bring in", {"import"}}};
+    groups = {{"Shapes", shapes}, {"Holes", {"hole.box", "hole.round"}}, {"Draw", {"sketch", "extrude", "revolve", "loft", "sweep"}}, {"More", {"text", "hull", "import"}}};
   } else if (tab_ == "Modify") {
-    groups = {{"Arrange", {"move", "rotate", "drop", "duplicate"}}, {"Combine", {"group", "combine", "solidhole"}},
-              {"Copy", {"mirror", "pattern"}}, {"Shape", {"fillet", "chamfer", "shell", "scale"}}, {"Remove", {"delete"}}};
+    groups = {{"Arrange", {"move", "rotate", "align", "drop", "duplicate"}}, {"Combine", {"group", "combine", "solidhole"}},
+              {"Copy", {"mirror", "pattern"}}, {"Shape", {"fillet", "chamfer", "shell", "draft", "scale"}}, {"Screws", {"holes", "thread"}}, {"Remove", {"delete"}}};
+  } else if (tab_ == "Inspect") {
+    groups = {{"Look", {"measure", "section"}}, {"View", {"fit", "home", "ortho"}}, {"Design", {"params"}}};
   } else {
-    groups = {{"View", {"fit", "home", "ortho"}}, {"Design", {"params"}}};
+    groups = {{"Test", {"stress", "wind"}}, {"3D print", {"print", "file.3mf", "file.stl"}}};
+  }
+  if (sketcher_ && sketcher_->active()) {
+    for (const char* t : {"select", "line", "rect", "crect", "circle", "arc", "poly", "slot"}) commands_["sk." + QString(t)]->setChecked(sketcher_->tool() == t);
+    commands_["sk.cons"]->setChecked(sketcher_->construction());
   }
   commands_["move"]->setChecked(viewer_ && viewer_->gizmoMode() == "translate");
   commands_["rotate"]->setChecked(viewer_ && viewer_->gizmoMode() == "rotate");
@@ -500,6 +460,7 @@ void MainWindow::renderRibbon() {
       b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
       b->setIconSize(QSize(24, 24));
       b->setAutoRaise(true);
+      if (id.startsWith("shape.") || id.startsWith("hole.")) { b->installEventFilter(this); b->setProperty("dragShape", id); }
       row->addWidget(b);
     }
     bv->addLayout(row);
@@ -533,10 +494,13 @@ QWidget* MainWindow::buildBrowser() {
     if (kind == "body") {
       if (col == 1) { App::I().setLook(id, QJsonObject{{"hidden", App::I().isHidden(id) ? QJsonValue::Null : QJsonValue(true)}}); return; }
       selectBody(id, QApplication::keyboardModifiers() & (Qt::ShiftModifier | Qt::ControlModifier));
-    } else if (kind == "params") setPanel(paramsPanel());
+    } else if (kind == "params") { cancelTool(); setPanel(paramsPanel()); }
+    else if (kind == "sketch") { if (!tool_.isEmpty() || dialogOpen_) return; App& A = App::I(); A.sel.clear(); A.selFeature = id; emit A.selectionChanged(); refreshTimeline(); }
   });
   connect(tree_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it, int) {
-    if (it->data(0, Qt::UserRole + 1).toString() == "body") viewer_->fitAll({it->data(0, Qt::UserRole).toString()});
+    const QString kind = it->data(0, Qt::UserRole + 1).toString(), id = it->data(0, Qt::UserRole).toString();
+    if (kind == "body") viewer_->fitAll({id});
+    else if (kind == "sketch") QTimer::singleShot(0, this, [this, id]() { editFeature(id); });
   });
   connect(tree_, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint& p) {
     QTreeWidgetItem* it = tree_->itemAt(p);
@@ -569,6 +533,21 @@ void MainWindow::refreshBrowser() {
     if (b.hole) it->setText(0, it->text(0) + "  (hole)");
   }
   bodies->setExpanded(true);
+  const auto sketches = sketchList();
+  if (!sketches.isEmpty()) {
+    auto* sk = new QTreeWidgetItem(tree_, {QString("Sketches (%1)").arg(sketches.size())});
+    sk->setFlags(Qt::ItemIsEnabled);
+    sk->setFont(0, bf);
+    for (const auto& q : sketches) {
+      auto* it = new QTreeWidgetItem(sk, {A.featureName(A.featureById(q.id))});
+      it->setData(0, Qt::UserRole, q.id);
+      it->setData(0, Qt::UserRole + 1, "sketch");
+      it->setIcon(0, Theme::icon("sketch", 16));
+      it->setToolTip(0, "Double-click to edit");
+      if (A.selFeature == q.id) { it->setBackground(0, Theme::accent()); it->setForeground(0, Qt::white); }
+    }
+    sk->setExpanded(true);
+  }
   auto* params = new QTreeWidgetItem(tree_, {QString("Parameters (%1)").arg(A.doc.value("params").toArray().size())});
   params->setIcon(0, Theme::icon("params", 16));
   params->setData(0, Qt::UserRole + 1, "params");
@@ -611,7 +590,7 @@ void MainWindow::refreshTimeline() {
                                               {"del", "delete"}, {"mirror", "mirror"}, {"pattern", "pattern"}, {"combine", "combine"},
                                               {"import", "imported"}, {"fillet", "fillet"}, {"chamfer", "chamfer"}, {"shell", "shell"},
                                               {"sketch", "sketch"}, {"extrude", "extrude"}, {"revolve", "revolve"}, {"hull", "hull"}, {"draft", "draft"},
-                                              {"text", "text"}};
+                                              {"text", "text"}, {"loft", "loft"}, {"sweep", "sweep"}, {"hole", "holetool"}, {"thread", "thread"}};
   for (int i = 0; i < feats.size(); i++) {
     QJsonObject f = feats[i].toObject();
     QString id = f.value("id").toString();
@@ -642,7 +621,9 @@ void MainWindow::refreshTimeline() {
       if (twice) { A.selFeature = id; QTimer::singleShot(0, this, [this, id]() { editFeature(id); }); return; }
       A.selFeature = A.selFeature == id ? QString() : id;
       QJsonObject f = A.featureById(id);
+      if (!tool_.isEmpty() || dialogOpen_) { A.selFeature.clear(); return; }
       if (f.value("type").toString() == "prim" && A.body(id)) { A.sel = {id}; emit A.selectionChanged(); }
+      else if (f.value("type").toString() == "sketch") { A.sel.clear(); emit A.selectionChanged(); }
       refreshTimeline();
     });
     connect(b, &QToolButton::customContextMenuRequested, this, [this, id, b](const QPoint& p) { timelineMenu(id, b->mapToGlobal(p)); });
@@ -656,6 +637,10 @@ void MainWindow::refreshTimeline() {
     }
   }
   timelineLay_->addStretch(1);
+  // keep the newest step in sight
+  if (feats.size() > lastSteps_)
+    if (auto* area = qobject_cast<QScrollArea*>(timeline_->parentWidget()->parentWidget())) QTimer::singleShot(30, area, [area]() { area->horizontalScrollBar()->setValue(area->horizontalScrollBar()->maximum()); });
+  lastSteps_ = feats.size();
 }
 
 void MainWindow::timelineMenu(const QString& id, const QPoint& pos) {
@@ -696,8 +681,8 @@ void MainWindow::refreshTitle() {
 void MainWindow::hint(const QString& text) {
   if (!text.isEmpty()) { hintLabel_->setText(text); return; }
   if (!tool_.isEmpty()) return;
-  hintLabel_->setText(App::I().sel.isEmpty() ? "Pick a shape from the ribbon, or drag parts around. Middle-drag pans, scroll zooms."
-                                             : "Drag a part to move it. W = move arrows, E = turn rings, Del deletes, " + QKeySequence("Ctrl+D").toString(QKeySequence::NativeText) + " copies.");
+  hintLabel_->setText(App::I().sel.isEmpty() ? "Drag a shape from the ribbon onto the plate, or press Sketch to draw your own. Middle-drag pans, scroll zooms."
+                                             : "Drag the part to move it, its white squares to resize, the ring to turn. Del deletes, " + QKeySequence("Ctrl+D").toString(QKeySequence::NativeText) + " copies.");
 }
 
 void MainWindow::toast(const QString& msg, bool bad) {
@@ -725,37 +710,12 @@ void MainWindow::setPanel(QWidget* w) {
   panelArea_->setWidget(w);
 }
 
-namespace {
-QWidget* panelShell(const QString& icon, const QString& title, QVBoxLayout*& body) {
-  auto* w = new QWidget;
-  auto* v = new QVBoxLayout(w);
-  v->setContentsMargins(14, 12, 14, 12);
-  v->setSpacing(10);
-  auto* head = new QHBoxLayout;
-  auto* ic = new QLabel;
-  ic->setPixmap(Theme::icon(icon, 22).pixmap(22, 22));
-  auto* t = new QLabel(title);
-  t->setObjectName("panelTitle");
-  t->setWordWrap(true);
-  head->addWidget(ic);
-  head->addWidget(t, 1);
-  v->addLayout(head);
-  body = v;
-  return w;
-}
-QLabel* hintText(const QString& s) {
-  auto* l = new QLabel(s);
-  l->setObjectName("hint");
-  l->setWordWrap(true);
-  return l;
-}
-}  // namespace
 
 QWidget* MainWindow::emptyPanel() {
   QVBoxLayout* v;
   QWidget* w = panelShell("box", "Start building", v);
-  v->addWidget(hintText("Click a shape in the ribbon, then click on the plate to drop it. Drag parts to move them, "
-                        "turn shapes into holes, and group them to cut."));
+  v->addWidget(hintText("Drag a shape onto the plate, or click it and then click where it should go. "
+                        "Turn shapes into holes and group them to cut. Press Sketch to draw your own shape."));
   auto* grid = new QWidget;
   auto* g = new QHBoxLayout(grid);
   g->setContentsMargins(0, 0, 0, 0);
@@ -784,10 +744,11 @@ QWidget* MainWindow::emptyPanel() {
 void MainWindow::refreshPanel() {
   if (dialogOpen_ || !tool_.isEmpty()) return;
   int focused = -1;
-  const QString key = selIds().join(',');
+  const QString skId = selIds().isEmpty() && App::I().featureById(App::I().selFeature).value("type").toString() == "sketch" ? App::I().selFeature : QString();
+  const QString key = selIds().join(',') + skId;
   if (QWidget* w = panelArea_->widget(); w && panelKey_ == key) focused = w->findChildren<QLineEdit*>().indexOf(qobject_cast<QLineEdit*>(QApplication::focusWidget()));
   panelKey_ = key;
-  setPanel(App::I().sel.isEmpty() ? emptyPanel() : selectionPanel());
+  setPanel(!skId.isEmpty() ? sketchPanel(skId) : App::I().sel.isEmpty() ? emptyPanel() : selectionPanel());
   if (focused >= 0) {
     auto edits = panelArea_->widget()->findChildren<QLineEdit*>();
     if (focused < edits.size()) { edits[focused]->setFocus(); edits[focused]->selectAll(); }
@@ -1046,20 +1007,56 @@ QWidget* MainWindow::paramsPanel() {
 }
 
 // ---------------- feature dialogs ----------------
+void MainWindow::beginTool(const QString& name) {
+  cancelTool();
+  viewer_->setGizmo("");
+  tool_ = name;
+  viewer_->partsLocked = true;
+  viewer_->overlay()->clearGroup("body");
+  renderRibbon();
+}
+
+void MainWindow::clearToolScene() {
+  viewer_->partsLocked = false;
+  viewer_->stopSubPick();
+  viewer_->stopPickAll();
+  viewer_->toolHover = nullptr;
+  viewer_->toolPress = nullptr;
+  viewer_->toolMove = nullptr;
+  viewer_->toolRelease = nullptr;
+  viewer_->unsetCursor();
+  viewer_->overlay()->clearGroup("tool");
+  viewer_->overlay()->clearTag();
+  viewer_->clearExtras("tool");
+  toolRebuilt_ = nullptr;
+  toolDemo_ = nullptr;
+  const auto end = toolEnd_;
+  toolEnd_.clear();
+  for (const auto& fn : end) fn();
+}
+
 void MainWindow::featureDialog(const QString& icon, const QString& title, QJsonObject feature, Builder build, const QString& editId, const QString& okText) {
   cancelTool();
   dialogOpen_ = true;
+  viewer_->partsLocked = true;
+  viewer_->setGizmo("");
+  viewer_->overlay()->clearGroup("body");
+  dlgNotReady_ = [](const QJsonObject& w) -> QString {
+    for (const char* k : {"edges", "faces"})
+      if (w.value(k).isArray() && w.value(k).toArray().isEmpty()) return QString("Click at least one %1 on the part first.").arg(QString(k).chopped(1));
+    return {};
+  };
+  dlgPreview_ = nullptr;
   auto work = std::make_shared<QJsonObject>(feature);
   QVBoxLayout* v;
   QWidget* w = panelShell(icon, title, v);
   auto* form = new QFormLayout;
   auto* status = hintText("");
-  auto changed = [work, editId, status]() {
+  auto changed = [this, work, editId, status]() {
     status->setText("");
     // nothing picked yet: show the part as it is instead of an error
-    for (const char* k : {"edges", "faces"})
-      if (work->value(k).isArray() && work->value(k).toArray().isEmpty()) { App::I().clearPreview(); return; }
-    App::I().setPreview(*work, editId);
+    if (dlgNotReady_ && !dlgNotReady_(*work).isEmpty()) { App::I().clearPreview(); return; }
+    App::I().setPreview(dlgPreview_ ? dlgPreview_(*work) : *work, editId);
   };
   g_liveFields = true;
   build(*work, form, changed);
@@ -1077,8 +1074,7 @@ void MainWindow::featureDialog(const QString& icon, const QString& title, QJsonO
   v->addLayout(row);
   v->addStretch(1);
   // show build problems of the preview
-  auto conn = std::make_shared<QMetaObject::Connection>();
-  *conn = connect(&App::I(), &App::rebuilt, status, [work, status]() {
+  connect(&App::I(), &App::rebuilt, status, [work, status]() {
     FeatStatus st = App::I().status.value(work->value("id").toString(), FeatStatus{});
     status->setText(st.ok ? "" : st.err);
     status->setStyleSheet(st.ok ? "" : "color:#e5484d;");
@@ -1086,16 +1082,30 @@ void MainWindow::featureDialog(const QString& icon, const QString& title, QJsonO
   connect(cancel, &QPushButton::clicked, this, [this]() { App::I().clearPreview(); endDialog(); });
   connect(ok, &QPushButton::clicked, this, [this, work, editId]() {
     App& A = App::I();
-    for (const char* k : {"edges", "faces"})
-      if (work->value(k).isArray() && work->value(k).toArray().isEmpty()) { toast(QString("Click at least one %1 on the part first.").arg(QString(k).chopped(1)), true); return; }
+    if (QString m = dlgNotReady_ ? dlgNotReady_(*work) : QString(); !m.isEmpty()) { toast(m, true); return; }
     const FeatStatus st = A.status.value(work->value("id").toString(), FeatStatus{});
     if (!st.ok) { toast(st.err, true); return; }  // keep the dialog open so it can be corrected
+    const bool unseen = dlgPreview_ && dlgPreview_(*work) != *work;  // the real step was not built yet
+    const QJsonObject f = *work;
+    const QString id = f.value("id").toString();
     A.hasPreview = false;
     A.preview = {};
     A.previewReplaceId.clear();
-    if (editId.isEmpty()) A.addFeature(*work);
-    else A.replaceFeature(*work);
+    if (editId.isEmpty()) A.addFeature(f);
+    else A.replaceFeature(f);
+    if (editId.isEmpty() && f.value("op").toString("new") == "new" && A.body(id)) { A.sel = {id}; A.selFeature.clear(); }
     endDialog();
+    emit A.selectionChanged();
+    if (unseen) {
+      toast("Cutting the real thread. This takes a few seconds.");
+      auto conn = std::make_shared<QMetaObject::Connection>();
+      *conn = connect(&A, &App::rebuilt, this, [this, id, conn]() {
+        if (!App::I().status.contains(id)) return;
+        disconnect(*conn);
+        const FeatStatus s = App::I().status.value(id);
+        toast(s.ok ? "Thread done." : s.err, !s.ok);
+      });
+    }
   });
   setPanel(w);
   changed();
@@ -1103,8 +1113,62 @@ void MainWindow::featureDialog(const QString& icon, const QString& title, QJsonO
 
 void MainWindow::endDialog() {
   dialogOpen_ = false;
-  viewer_->stopSubPick();
+  dlgNotReady_ = nullptr;
+  dlgPreview_ = nullptr;
+  clearToolScene();
   refreshPanel();
+  refreshBodyHandles();
+  hint({});
+}
+
+void MainWindow::updateCommandStates() {
+  const bool sk = sketcher_ && sketcher_->active();
+  static const QSet<QString> BOTH{"delete", "undo", "redo", "fit", "settings", "search", "ortho", "file.save", "file.saveas"};
+  for (QAction* a : commandList_) {
+    const QString id = a->objectName();
+    a->setEnabled(BOTH.contains(id) || id.startsWith("sk.") == sk);
+  }
+}
+
+// a shape button can be dragged straight onto the plate
+bool MainWindow::eventFilter(QObject* o, QEvent* e) {
+  if (e->type() == QEvent::MouseButtonPress) {
+    auto* m = static_cast<QMouseEvent*>(e);
+    if (m->button() == Qt::LeftButton) { ribbonPress_ = o; ribbonPressPos_ = m->globalPosition().toPoint(); ribbonDrag_ = false; }
+  } else if (e->type() == QEvent::MouseMove && ribbonPress_ == o) {
+    auto* m = static_cast<QMouseEvent*>(e);
+    if (!ribbonDrag_ && (m->globalPosition().toPoint() - ribbonPressPos_).manhattanLength() > 10) {
+      ribbonDrag_ = true;
+      if (auto* b = qobject_cast<QToolButton*>(o)) b->setDown(false);
+      const QString id = o->property("dragShape").toString();
+      if (id == "hole.box") startPlace("box", true);
+      else if (id == "hole.round") startPlace("cylinder", true);
+      else startPlace(id.mid(6), false);
+    }
+    if (ribbonDrag_) {
+      const QPoint p = viewer_->mapFromGlobal(m->globalPosition().toPoint());
+      if (viewer_->rect().contains(p) && viewer_->toolHover) {
+        QMouseEvent me(QEvent::MouseMove, QPointF(p), m->globalPosition(), Qt::NoButton, m->buttons(), m->modifiers());
+        viewer_->toolHover(&me);
+      }
+      return true;
+    }
+  } else if (e->type() == QEvent::MouseButtonRelease && ribbonPress_ == o) {
+    ribbonPress_ = nullptr;
+    if (ribbonDrag_) {
+      ribbonDrag_ = false;
+      auto* m = static_cast<QMouseEvent*>(e);
+      const QPoint p = viewer_->mapFromGlobal(m->globalPosition().toPoint());
+      if (viewer_->rect().contains(p) && viewer_->toolPress) {
+        QMouseEvent me(QEvent::MouseButtonPress, QPointF(p), m->globalPosition(), Qt::LeftButton, Qt::LeftButton, m->modifiers());
+        auto fn = viewer_->toolPress;
+        fn(&me);
+      } else cancelTool();
+      if (auto* b = qobject_cast<QToolButton*>(o)) b->setDown(false);
+      return true;
+    }
+  }
+  return QMainWindow::eventFilter(o, e);
 }
 
 void MainWindow::mirrorTool() {
@@ -1209,8 +1273,8 @@ void MainWindow::scaleTool() {
 void MainWindow::edgeFaceTool(const QString& type, const QString& editId) {
   cancelTool();
   App& A = App::I();
-  const bool faces = type == "shell";
-  const QString sizeKey = type == "fillet" ? "r" : type == "chamfer" ? "d" : "t";
+  const bool draft = type == "draft", faces = type == "shell" || draft;
+  const QString sizeKey = type == "fillet" ? "r" : type == "chamfer" ? "d" : draft ? "angle" : "t";
   const QString listKey = faces ? "faces" : "edges";
   QJsonObject f;
   QString prev;  // the step right before this one
@@ -1234,16 +1298,18 @@ void MainWindow::edgeFaceTool(const QString& type, const QString& editId) {
   }
   if (base.IsNull()) { toast("The part for this step is not available. Check the steps before it.", true); return; }
   BodyProps bp = Kernel::props(base);
-  const double maxSize = std::max(0.5, std::min({bp.xmax - bp.xmin, bp.ymax - bp.ymin, bp.zmax - bp.zmin}) / 2);
+  const double maxSize = draft ? 45 : std::max(0.5, std::min({bp.xmax - bp.xmin, bp.ymax - bp.ymin, bp.zmax - bp.zmin}) / 2);
+  if (editId.isEmpty() && draft) { f["angle"] = 5; f["z"] = r4(bp.zmin); }
   if (editId.isEmpty() && maxSize < 4) f[sizeKey] = r4(std::max(0.2, maxSize / 4));
-  const QString title = (editId.isEmpty() ? QString() : QString("Edit ")) + (type == "fillet" ? "Fillet" : type == "chamfer" ? "Chamfer" : "Shell");
+  const QString title = (editId.isEmpty() ? QString() : QString("Edit ")) + (type == "fillet" ? "Fillet" : type == "chamfer" ? "Chamfer" : draft ? "Draft" : "Shell");
   auto picked = std::make_shared<QVector<TopoDS_Shape>>();
   try { *picked = faces ? Kernel::findFaces(base, f.value(listKey).toArray()) : Kernel::findEdges(base, f.value(listKey).toArray()); } catch (...) {}
   A.sel.clear();
   emit A.selectionChanged();
-  featureDialog(type, title, f, [this, base, faces, sizeKey, listKey, maxSize, picked, type](QJsonObject& w, QFormLayout* form, std::function<void()> changed) {
+  featureDialog(type, title, f, [this, base, faces, draft, sizeKey, listKey, maxSize, picked, type](QJsonObject& w, QFormLayout* form, std::function<void()> changed) {
     auto* wp = &w;
-    form->addRow(hintText(faces ? "Click the faces to leave open. Click again to take one back." : "Click the edges to change, or click a face to take all of its edges. Click again to take one back."));
+    form->addRow(hintText(draft ? "Click the faces to tilt. They stay the same size at the height below. Click again to take one back."
+                                : faces ? "Click the faces to leave open. Click again to take one back." : "Click the edges to change, or click a face to take all of its edges. Click again to take one back."));
     auto* count = new QLabel;
     auto showCount = [count, picked, faces]() {
       const int n = picked->size();
@@ -1257,19 +1323,20 @@ void MainWindow::edgeFaceTool(const QString& type, const QString& editId) {
     auto* clear = new QPushButton("Clear");
     rl->addWidget(clear);
     form->addRow("Picked", row);
-    auto* edit = numEdit(w.value(sizeKey), true, [wp, sizeKey, changed](QJsonValue v) { (*wp)[sizeKey] = v; changed(); }, 1e-3);
-    form->addRow(type == "fillet" ? "Radius" : type == "chamfer" ? "Size" : "Wall", withUnit(edit, Settings::get().lenUnit()));
+    auto* edit = numEdit(w.value(sizeKey), !draft, [wp, sizeKey, changed](QJsonValue v) { (*wp)[sizeKey] = v; changed(); }, draft ? -60 : 1e-3);
+    form->addRow(type == "fillet" ? "Radius" : type == "chamfer" ? "Size" : draft ? "Angle" : "Wall", withUnit(edit, draft ? "deg" : Settings::get().lenUnit()));
     // drag to change the size without typing
     auto* slide = new QSlider(Qt::Horizontal);
-    slide->setRange(1, 200);
+    slide->setRange(draft ? -200 : 1, 200);
     slide->setValue(int(std::lround(w.value(sizeKey).toDouble(2) / maxSize * 200)));
     slide->setToolTip("Drag to change the size");
-    QObject::connect(slide, &QSlider::valueChanged, slide, [edit, maxSize](int v) {
-      const double mm = std::max(0.1, std::round(v / 200.0 * maxSize * 10) / 10);
-      edit->setText(fmtNum(Settings::get().toDisplay(mm)));
-      emit edit->editingFinished();
+    QObject::connect(slide, &QSlider::valueChanged, slide, [edit, maxSize, draft](int v) {
+      const double q = std::round(v / 200.0 * maxSize * 10) / 10;
+      if (draft) { if (q != 0) setNum(edit, q, false); }
+      else setNum(edit, std::max(0.1, q));
     });
     form->addRow("", slide);
+    if (draft) form->addRow("Same size at Z", lenEdit(w.value("z"), [wp, changed](QJsonValue v) { (*wp)["z"] = v; changed(); }));
     auto apply = [this, wp, base, faces, listKey, picked, showCount, changed]() {
       QJsonArray refs;
       for (const auto& s : *picked) refs.append(faces ? Kernel::faceRef(base, s) : Kernel::edgeRef(s));
@@ -1336,9 +1403,18 @@ void MainWindow::editFeature(const QString& id) {
     }
     return;
   }
-  if (t == "fillet" || t == "chamfer" || t == "shell") { edgeFaceTool(t, id); return; }
+  if (t == "fillet" || t == "chamfer" || t == "shell" || t == "draft") { edgeFaceTool(t, id); return; }
+  if (t == "sketch") { sketchOn_ = f.value("on").toString(); openSketch(f.value("plane").toObject(), id); return; }
+  if (t == "extrude") { extrudeTool(id); return; }
+  if (t == "revolve") { revolveTool(id); return; }
+  if (t == "loft") { loftTool(id); return; }
+  if (t == "sweep") { sweepTool(id); return; }
+  if (t == "hull") { hullTool(id); return; }
+  if (t == "text") { textTool(id); return; }
+  if (t == "hole") { holeTool(id); return; }
+  if (t == "thread") { threadTool(id); return; }
   if (t == "move") { toast("To change a move, select the part and move it again."); return; }
-  toast("Editing this kind of step arrives with the next native update. You can still turn it off, roll back or delete it.");
+  toast("This step has nothing to set. You can turn it off, roll back or delete it.");
 }
 
 // ---------------- shape placement ----------------
@@ -1404,20 +1480,20 @@ void MainWindow::startPlace(const QString& kind, bool hole) {
 }
 
 void MainWindow::cancelTool() {
+  if (sketcher_ && sketcher_->active()) { cancelSketch(); return; }
   if (dialogOpen_) { App::I().clearPreview(); endDialog(); }
   if (tool_.isEmpty()) return;
   tool_.clear();
   viewer_->clearGhost();
-  viewer_->toolHover = nullptr;
-  viewer_->toolPress = nullptr;
-  viewer_->toolMove = nullptr;
-  viewer_->toolRelease = nullptr;
+  clearToolScene();
+  renderRibbon();
   refreshPanel();
+  refreshBodyHandles();
   hint({});
 }
 
 void MainWindow::selectBody(const QString& id, bool additive) {
-  if (!tool_.isEmpty()) return;
+  if (!tool_.isEmpty() || dialogOpen_) return;
   App& A = App::I();
   if (additive) { if (A.sel.contains(id)) A.sel.remove(id); else A.sel.insert(id); }
   else A.sel = {id};
@@ -1653,14 +1729,20 @@ void MainWindow::openSettings() {
 // ---------------- keys and closing ----------------
 void MainWindow::keyPressEvent(QKeyEvent* e) {
   App& A = App::I();
+  if (sketcher_->active()) {
+    if (e->key() == Qt::Key_Escape) { if (!sketcher_->escape()) toast("Press Finish to keep the sketch, or Cancel to leave it."); return; }
+    if (e->key() == Qt::Key_Backspace) { sketcher_->deleteSelected(); return; }
+    if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && !sketcher_->drawing()) { finishSketch(); return; }
+    if (sketcher_->typeKey(e->text())) return;
+  }
   if (e->key() == Qt::Key_Escape) {
     if (!tool_.isEmpty()) cancelTool();
     else if (dialogOpen_) { A.clearPreview(); endDialog(); }
-    else if (!viewer_->gizmoMode().isEmpty()) { viewer_->setGizmo(""); renderRibbon(); }
+    else if (!viewer_->gizmoMode().isEmpty()) { viewer_->setGizmo(""); renderRibbon(); refreshBodyHandles(); }
     else if (!A.sel.isEmpty() || !A.selFeature.isEmpty()) { A.sel.clear(); A.selFeature.clear(); emit A.selectionChanged(); refreshTimeline(); }
     return;
   }
-  if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && dialogOpen_) {
+  if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && (dialogOpen_ || !tool_.isEmpty())) {
     if (auto* ok = panelArea_->findChild<QPushButton*>("okbtn")) ok->click();
     return;
   }
@@ -1669,7 +1751,7 @@ void MainWindow::keyPressEvent(QKeyEvent* e) {
   else if (e->key() == Qt::Key_Right) dx = 1;
   else if (e->key() == Qt::Key_Up) dy = 1;
   else if (e->key() == Qt::Key_Down) dy = -1;
-  if ((dx || dy) && !A.sel.isEmpty()) {
+  if ((dx || dy) && !A.sel.isEmpty() && !dialogOpen_ && tool_.isEmpty()) {
     double snap = A.doc.value("settings").toObject().value("snap").toDouble(1);
     double s = (e->modifiers() & Qt::ShiftModifier ? 10 : 1) * (snap > 0 ? snap : 1);
     gp_Trsf t;
