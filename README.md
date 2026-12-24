@@ -4,12 +4,13 @@ A Windows CAD app that mixes **Tinkercad's** drag-and-drop shapes with **Fusion 
 
 ## Run it
 
-1. Download `release/ForgeCAD.exe` from this repository.
-2. Double-click `ForgeCAD.exe`.
-3. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. (The app is not code-signed, so SmartScreen warns about it.)
-4. The first start unpacks the app into `%LOCALAPPDATA%\ForgeCAD` and loads the CAD engine (a few seconds).
+### [Download ForgeCAD.exe](https://github.com/claude-cowork-unofficial/forge-cad/raw/main/ForgeCAD.exe)
 
-Needs Windows 10 or 11 with the Microsoft Edge WebView2 Runtime (already on Windows 11). If it is missing, the app offers to open Microsoft's download page.
+1. Double-click `ForgeCAD.exe`. It is one file, with nothing to unzip or install.
+2. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. (The app is not code-signed.)
+3. The first start unpacks the program into `%LOCALAPPDATA%\ForgeCAD\native`, which takes a few seconds.
+
+Needs 64-bit Windows 10 or 11. This is the native version described at the end of this page. `single-exe/build.sh` makes the file. The older browser-engine version is still in `release/`.
 
 ## What it does
 

@@ -6,3 +6,8 @@ win/obj/
 native/build/
 linux-tools/
 AppDir/
+single-exe/payload/
+single-exe/work/
+single-exe/out/
+single-exe/bin/
+single-exe/obj/
