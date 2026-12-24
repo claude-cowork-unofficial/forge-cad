@@ -99,3 +99,7 @@ Builds are attached to the `native-latest` release. See `native/DESIGN.md` for h
     cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release
     cmake --build native/build
     native/build/ForgeCAD --selftest /tmp/forge-selftest
+
+## License
+
+Free for personal use. You may install and run it, but not copy, change, share or sell it. See [LICENSE](LICENSE). Third-party parts keep their own licenses.
